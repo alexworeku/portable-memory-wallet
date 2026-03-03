@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+*.egg-info/
+.pytest_cache/
+
+audit.log.jsonl
+memory_assignments_dump.json
