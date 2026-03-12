@@ -3,9 +3,13 @@ __pycache__/
 *.pyc
 *.pyo
 *.pyd
+.env
+.env.*
+!.env.example
 
 *.egg-info/
 .pytest_cache/
 
 audit.log.jsonl
 memory_assignments_dump.json
+demo_integration_grants.json

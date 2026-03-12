@@ -1,11 +1,9 @@
 [project]
-name = "learner-link-memory-protocol"
-version = "0.1.0"
-description = "Canvas adapter plus OpenMemory-backed learner memory demo"
-readme = "README.md"
+name = "memory-wallet"
+version = "1.0.0"
+description = "Portable Memory Wallet — backend API + frontend UI"
 requires-python = ">=3.11"
 dependencies = [
-  "httpx>=0.27.0",
   "pydantic>=2.7.0",
 ]
 
@@ -14,4 +12,4 @@ requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
-include = ["app*"]
+include = ["backend*"]

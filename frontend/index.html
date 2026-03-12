@@ -1,0 +1,291 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Memory Wallet</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+
+    <!-- App Bar -->
+    <header class="appbar">
+      <div class="appbar-brand">
+        <div class="brand-icon">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+            <rect x="1" y="1" width="6" height="6" rx="1.5" fill="currentColor" opacity=".9"/>
+            <rect x="9" y="1" width="6" height="6" rx="1.5" fill="currentColor" opacity=".6"/>
+            <rect x="1" y="9" width="6" height="6" rx="1.5" fill="currentColor" opacity=".6"/>
+            <rect x="9" y="9" width="6" height="6" rx="1.5" fill="currentColor" opacity=".3"/>
+          </svg>
+        </div>
+        <span class="brand-name">Memory Wallet</span>
+      </div>
+    </header>
+
+    <!-- Shell -->
+    <div class="shell">
+
+      <!-- Sidebar -->
+      <aside class="sidebar">
+
+        <!-- All Memory -->
+        <div class="sidebar-section">
+          <button id="navAll" class="nav-item active" type="button">
+            <svg class="nav-icon" width="15" height="15" viewBox="0 0 15 15" fill="none">
+              <rect x="1" y="1" width="5.5" height="5.5" rx="1" stroke="currentColor" stroke-width="1.3"/>
+              <rect x="8.5" y="1" width="5.5" height="5.5" rx="1" stroke="currentColor" stroke-width="1.3"/>
+              <rect x="1" y="8.5" width="5.5" height="5.5" rx="1" stroke="currentColor" stroke-width="1.3"/>
+              <rect x="8.5" y="8.5" width="5.5" height="5.5" rx="1" stroke="currentColor" stroke-width="1.3"/>
+            </svg>
+            <span>All Memory</span>
+            <span id="navAllCount" class="nav-badge"></span>
+          </button>
+        </div>
+
+        <div class="sidebar-divider"></div>
+
+        <!-- Buckets -->
+        <div class="sidebar-section">
+          <div class="sidebar-label">Buckets</div>
+          <div id="bucketNav" class="bucket-nav"></div>
+        </div>
+
+        <div class="sidebar-divider"></div>
+
+        <!-- Connected Apps -->
+        <div class="sidebar-section">
+          <div class="sidebar-label">Connected Apps</div>
+          <div id="appsNav" class="bucket-nav"></div>
+        </div>
+
+        <div class="sidebar-footer">
+          <button id="newBucketBtn" class="btn-new-bucket" type="button">
+            <svg width="13" height="13" viewBox="0 0 13 13" fill="none">
+              <path d="M6.5 1v11M1 6.5h11" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+            </svg>
+            New Bucket
+          </button>
+        </div>
+      </aside>
+
+      <!-- Main -->
+      <main class="main">
+
+        <!-- ── All Memory View ─────────────────────────────── -->
+        <div id="viewAll" class="view">
+          <div class="page-header">
+            <div class="page-title-row">
+              <h1 class="page-title">All Memory</h1>
+              <span id="allMemoryCount" class="count-badge"></span>
+            </div>
+            <p class="page-subtitle">Your complete memory log, sorted by most recent.</p>
+          </div>
+
+          <div class="controls-bar">
+            <div class="search-field">
+              <svg class="search-icon" width="15" height="15" viewBox="0 0 15 15" fill="none">
+                <circle cx="6.5" cy="6.5" r="4.5" stroke="currentColor" stroke-width="1.4"/>
+                <path d="M10.5 10.5l3 3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+              </svg>
+              <input id="searchInput" type="text" placeholder="Search memory…" autocomplete="off" />
+              <button id="searchClearBtn" class="search-clear hidden" type="button" aria-label="Clear">
+                <svg width="11" height="11" viewBox="0 0 12 12" fill="none"><path d="M1 1l10 10M11 1L1 11" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+              </button>
+            </div>
+            <select id="bucketFilter" class="select-filter">
+              <option value="">All buckets</option>
+            </select>
+            <button id="exportBtn" class="btn-ghost" type="button">
+              <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
+                <path d="M7 1v8M4 6l3 3 3-3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+                <path d="M1 10v1.5A1.5 1.5 0 002.5 13h9a1.5 1.5 0 001.5-1.5V10" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+              </svg>
+              Export
+            </button>
+          </div>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th class="col-text">Memory</th>
+                  <th class="col-bucket">Bucket</th>
+                  <th class="col-by">Updated by</th>
+                  <th class="col-date">Last updated</th>
+                </tr>
+              </thead>
+              <tbody id="allMemoryBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- ── Bucket Detail View ──────────────────────────── -->
+        <div id="viewBucket" class="view hidden">
+          <div class="breadcrumb">
+            <button id="breadcrumbBack" class="breadcrumb-link" type="button">All Memory</button>
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M4.5 2.5l3 3-3 3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span id="bucketBreadcrumbName" class="breadcrumb-current"></span>
+          </div>
+
+          <div class="page-header bucket-page-header">
+            <div class="page-title-row">
+              <div id="bucketDetailIcon" class="bucket-header-icon"></div>
+              <h1 id="bucketDetailName" class="page-title"></h1>
+              <span id="bucketDetailCount" class="count-badge"></span>
+            </div>
+            <p id="bucketDetailDesc" class="page-subtitle"></p>
+          </div>
+
+          <div class="controls-bar">
+            <div class="search-field">
+              <svg class="search-icon" width="15" height="15" viewBox="0 0 15 15" fill="none">
+                <circle cx="6.5" cy="6.5" r="4.5" stroke="currentColor" stroke-width="1.4"/>
+                <path d="M10.5 10.5l3 3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+              </svg>
+              <input id="bucketSearchInput" type="text" placeholder="Search in this bucket…" autocomplete="off" />
+              <button id="bucketSearchClearBtn" class="search-clear hidden" type="button" aria-label="Clear">
+                <svg width="11" height="11" viewBox="0 0 12 12" fill="none"><path d="M1 1l10 10M11 1L1 11" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+              </button>
+            </div>
+            <button id="bucketExportBtn" class="btn-ghost" type="button">
+              <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
+                <path d="M7 1v8M4 6l3 3 3-3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+                <path d="M1 10v1.5A1.5 1.5 0 002.5 13h9a1.5 1.5 0 001.5-1.5V10" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+              </svg>
+              Export
+            </button>
+          </div>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th class="col-text">Memory</th>
+                  <th class="col-by">Updated by</th>
+                  <th class="col-date">Last updated</th>
+                </tr>
+              </thead>
+              <tbody id="bucketMemoryBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- ── Connected App Detail View ──────────────────── -->
+        <div id="viewApp" class="view hidden">
+          <div class="breadcrumb">
+            <button id="appBreadcrumbBack" class="breadcrumb-link" type="button">All Memory</button>
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M4.5 2.5l3 3-3 3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span id="appBreadcrumbName" class="breadcrumb-current"></span>
+          </div>
+
+          <div class="app-detail-header">
+            <div class="app-detail-identity">
+              <div class="app-avatar" id="appAvatar"></div>
+              <div>
+                <div class="page-title-row">
+                  <h1 id="appDetailName" class="page-title"></h1>
+                  <span id="appStatusChip" class="status-chip"></span>
+                </div>
+                <p id="appDetailMeta" class="page-subtitle"></p>
+              </div>
+            </div>
+            <div class="app-detail-actions">
+              <label class="toggle-label" id="appEnabledLabel">
+                <div class="toggle-wrap">
+                  <input id="appEnabledToggle" type="checkbox" class="toggle-input" />
+                  <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                </div>
+                <span class="toggle-text">Enabled</span>
+              </label>
+              <button id="saveAppBtn" class="btn-primary" type="button">Save changes</button>
+            </div>
+          </div>
+
+          <!-- App Memories -->
+          <div class="section-block">
+            <div class="section-header">
+              <div>
+                <h2 class="section-title">Memories</h2>
+                <p class="section-sub">Records written or read by this app</p>
+              </div>
+              <div class="controls-bar" style="margin:0">
+                <div class="search-field" style="min-width:220px">
+                  <svg class="search-icon" width="15" height="15" viewBox="0 0 15 15" fill="none">
+                    <circle cx="6.5" cy="6.5" r="4.5" stroke="currentColor" stroke-width="1.4"/>
+                    <path d="M10.5 10.5l3 3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+                  </svg>
+                  <input id="appMemorySearch" type="text" placeholder="Search…" autocomplete="off" />
+                  <button id="appMemorySearchClear" class="search-clear hidden" type="button" aria-label="Clear">
+                    <svg width="11" height="11" viewBox="0 0 12 12" fill="none"><path d="M1 1l10 10M11 1L1 11" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th class="col-text">Memory</th>
+                    <th class="col-bucket">Bucket</th>
+                    <th class="col-date">Last updated</th>
+                  </tr>
+                </thead>
+                <tbody id="appMemoriesBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Cedar Permissions -->
+          <div class="section-block">
+            <div class="section-header">
+              <div>
+                <h2 class="section-title">Bucket Access</h2>
+                <p class="section-sub">Control which buckets this app can read from and write to</p>
+              </div>
+            </div>
+            <div id="cedarPermissions" class="permissions-grid"></div>
+          </div>
+
+        </div>
+
+      </main>
+    </div>
+
+    <!-- New Bucket Modal -->
+    <div id="newBucketModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <div class="modal">
+        <div class="modal-header">
+          <h2 id="modalTitle" class="modal-title">New Bucket</h2>
+          <button id="closeModalBtn" class="modal-close" type="button" aria-label="Close">
+            <svg width="14" height="14" viewBox="0 0 14 14" fill="none"><path d="M1 1l12 12M13 1L1 13" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+          </button>
+        </div>
+        <div class="modal-body">
+          <label class="field-label">
+            Name
+            <input id="newBucketName" type="text" placeholder="e.g. Study Notes" class="field-input" />
+          </label>
+          <label class="field-label">
+            Slug <span class="field-hint">(optional)</span>
+            <input id="newBucketSlug" type="text" placeholder="e.g. study-notes" class="field-input" />
+          </label>
+          <label class="field-label">
+            Description <span class="field-hint">(optional)</span>
+            <textarea id="newBucketDesc" rows="3" placeholder="What kind of memories will live here?" class="field-input"></textarea>
+          </label>
+        </div>
+        <div class="modal-footer">
+          <button id="cancelModalBtn" class="btn-ghost" type="button">Cancel</button>
+          <button id="createBucketBtn" class="btn-primary" type="button">Create Bucket</button>
+        </div>
+      </div>
+    </div>
+
+    <script src="/app.js" defer></script>
+  </body>
+</html>
