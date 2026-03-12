@@ -22,34 +22,44 @@ class BucketSeed:
 
 DEFAULT_BUCKET_SEEDS: tuple[BucketSeed, ...] = (
     BucketSeed(
+        slug="profile",
+        name="Learner Profile",
+        description="Learner identity: program, institution, year, major, and background summary sourced from the LMS.",
+    ),
+    BucketSeed(
         slug="goals",
         name="Learning Goals",
-        description="Long and short-term learning goals, milestones, and target completion outcomes.",
+        description="Short and long-term learning objectives, target skills, and career goals tied to coursework.",
     ),
     BucketSeed(
         slug="progress",
         name="Learning Progress",
-        description="Current study progress, completion updates, and what was recently mastered or blocked.",
+        description="Course and module completion status, what is currently in-flight, and last active activity from the LMS.",
     ),
     BucketSeed(
         slug="performance",
         name="Performance History",
-        description="Assessment performance including quizzes, exams, assignment outcomes, and score trends.",
+        description="Grades, quiz scores, assignment outcomes, and score trends sourced from LMS gradebook and assessments.",
+    ),
+    BucketSeed(
+        slug="knowledge_gaps",
+        name="Knowledge Gaps",
+        description="Topics and concepts the learner consistently struggles with, misconceptions, and areas needing reinforcement.",
+    ),
+    BucketSeed(
+        slug="mastery",
+        name="Mastery",
+        description="Confirmed understood concepts, completed knowledge domains, and skills the learner has demonstrated proficiency in.",
     ),
     BucketSeed(
         slug="preferences",
         name="Learning Preferences",
-        description="How the learner prefers to study, explanation style, language, and format preferences.",
+        description="Preferred explanation style, format (video, text, examples), depth, pacing, and language preferences.",
     ),
     BucketSeed(
-        slug="constraints_context",
-        name="Study Context",
-        description="Context constraints such as available time, bandwidth, device, and study environment.",
-    ),
-    BucketSeed(
-        slug="resources",
-        name="Saved Materials",
-        description="Saved resources, links, references, class materials, and knowledge-base notes.",
+        slug="schedule",
+        name="Schedule & Deadlines",
+        description="Upcoming deadlines, exam dates, available study time, and course calendar events from the LMS.",
     ),
 )
 

@@ -1,0 +1,66 @@
+{
+  "updated_at": "2026-03-12T07:50:04.392037+00:00",
+  "tokens": [
+    {
+      "token": "N6OxtD4w-UmuNb-bHdJkdKvV08B5_AzC7cfsqvFzEQlDV-3726VdeSnHe3DOUn-g",
+      "client_id": "test-tutor-app",
+      "user_id": "demo.learner",
+      "scopes": [
+        "mcp:memory:read",
+        "mcp:memory:write"
+      ],
+      "cedar_permissions": {
+        "profile": {
+          "ListBucket": true,
+          "GetObject": true,
+          "PutObject": true,
+          "DeleteObject": false
+        },
+        "goals": {
+          "ListBucket": true,
+          "GetObject": true,
+          "PutObject": true,
+          "DeleteObject": false
+        },
+        "progress": {
+          "ListBucket": true,
+          "GetObject": true,
+          "PutObject": true,
+          "DeleteObject": false
+        },
+        "performance": {
+          "ListBucket": true,
+          "GetObject": true,
+          "PutObject": false,
+          "DeleteObject": false
+        },
+        "knowledge_gaps": {
+          "ListBucket": true,
+          "GetObject": true,
+          "PutObject": true,
+          "DeleteObject": true
+        },
+        "mastery": {
+          "ListBucket": true,
+          "GetObject": true,
+          "PutObject": true,
+          "DeleteObject": true
+        },
+        "preferences": {
+          "ListBucket": true,
+          "GetObject": true,
+          "PutObject": true,
+          "DeleteObject": false
+        },
+        "schedule": {
+          "ListBucket": true,
+          "GetObject": true,
+          "PutObject": true,
+          "DeleteObject": false
+        }
+      },
+      "created_at": "2026-03-12T07:50:04.392008+00:00",
+      "expires_at": "2026-04-11T07:50:04.392010+00:00"
+    }
+  ]
+}

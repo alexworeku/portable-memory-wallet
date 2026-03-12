@@ -1,21 +1,16 @@
 from __future__ import annotations
 
-import hashlib
 import json
-import math
 import re
 from datetime import timedelta
 from typing import Any, cast
 
-from backend.cedar_auth import BUCKET_NAMES, CedarAuthorizer
+from backend.cedar_auth import CedarAuthorizer
 from backend.grant_store import CEDAR_ACTIONS, IntegrationGrantStore, normalize_access_profile, normalize_cedar_permissions
 from backend.postgres_store import PMWPostgresStore
-from backend.schema import MemoryBucketName
-from backend.s3_store import S3StyleBucketStore
-from backend.utils import isoformat_utc, parse_iso_utc, truncate_text, utc_now, utc_now_iso
+from backend.utils import isoformat_utc, parse_iso_utc, truncate_text, utc_now
 
 
-VECTOR_DIMS = 48
 NON_ALNUM = re.compile(r"[^a-z0-9]+", re.IGNORECASE)
 ADD_PATTERN = re.compile(r"^(?:add|save)\s+to\s+([a-z_ ]+)\s*[:\-]\s*(.+)$", re.IGNORECASE)
 ADD_ALT_PATTERN = re.compile(r"^(?:add|save)\s+(.+)\s+to\s+([a-z_ ]+)$", re.IGNORECASE)
@@ -23,12 +18,14 @@ UPDATE_PATTERN = re.compile(r"^(?:update|edit)\s+([a-z_ ]+)\s+(\S+)\s*[:\-]\s*(.
 DELETE_PATTERN = re.compile(r"^(?:delete|remove)\s+([a-z_ ]+)\s+(\S+)$", re.IGNORECASE)
 SEARCH_PATTERN = re.compile(r"^search\s+(.+?)(?:\s+in\s+([a-z_ ]+))?$", re.IGNORECASE)
 MEMORY_TYPE_LABELS: dict[str, str] = {
+    "profile": "Learner Profile",
     "goals": "Learning Goals",
     "progress": "Learning Progress",
     "performance": "Performance History",
+    "knowledge_gaps": "Knowledge Gaps",
+    "mastery": "Mastery",
     "preferences": "Learning Preferences",
-    "constraints_context": "Study Context",
-    "resources": "Saved Materials",
+    "schedule": "Schedule & Deadlines",
 }
 
 
@@ -37,7 +34,7 @@ class PMWWalletError(RuntimeError):
 
 
 class PMWWalletService:
-    """Portable Memory Wallet over Cedar authorization with relational + S3 demo backends."""
+    """Portable Memory Wallet — PostgreSQL backend with Cedar authorization."""
 
     def __init__(
         self,
@@ -45,70 +42,35 @@ class PMWWalletService:
         learner_id: str,
         owner_user_id: str,
         principal: str,
-        object_store: S3StyleBucketStore | None,
+        relational_store: PMWPostgresStore,
         cedar_authorizer: CedarAuthorizer,
         grant_store: IntegrationGrantStore,
-        relational_store: PMWPostgresStore | None = None,
     ) -> None:
         self.learner_id = learner_id
         self.owner_user_id = owner_user_id
         self.principal = principal
-        self.object_store = object_store
+        self.relational_store = relational_store
         self.cedar_authorizer = cedar_authorizer
         self.grant_store = grant_store
-        self.relational_store = relational_store
-        if self.relational_store is None and self.object_store is None:
-            raise PMWWalletError("PMW storage backend is required.")
 
     def list_buckets(self) -> list[dict[str, Any]]:
-        if self.relational_store is not None:
-            raw = self.relational_store.list_buckets(learner_id=self.learner_id)
-            items: list[dict[str, Any]] = []
-            for row in raw:
-                memory_type = str(row.get("memory_type") or "")
-                if not memory_type:
-                    continue
-                can_read = self._is_allowed("ListBucket", memory_type) and self._is_allowed("GetObject", memory_type)
-                can_write = self._is_allowed("PutObject", memory_type)
-                can_delete = self._is_allowed("DeleteObject", memory_type)
-                items.append(
-                    {
-                        "memory_type": memory_type,
-                        "name": str(row.get("name") or _memory_type_label(memory_type)),
-                        "description": str(row.get("description") or ""),
-                        "item_count": int(row.get("item_count") or 0),
-                        "created_at": row.get("created_at"),
-                        "updated_at": row.get("updated_at"),
-                        "access": {
-                            "view": can_read,
-                            "save": can_write,
-                            "remove": can_delete,
-                        },
-                    }
-                )
-            return items
-
-        assert self.object_store is not None
+        raw = self.relational_store.list_buckets(learner_id=self.learner_id)
         items: list[dict[str, Any]] = []
-        for bucket in BUCKET_NAMES:
-            can_read = self._is_allowed("ListBucket", bucket) and self._is_allowed("GetObject", bucket)
-            can_write = self._is_allowed("PutObject", bucket)
-            can_delete = self._is_allowed("DeleteObject", bucket)
-            count = 0
-            if can_read:
-                count = len(
-                    self.object_store.list_objects(
-                        learner_id=self.learner_id,
-                        bucket=bucket,
-                        principal=self.principal,
-                    )
-                )
+        for row in raw:
+            memory_type = str(row.get("memory_type") or "")
+            if not memory_type:
+                continue
+            can_read = self._is_allowed("ListBucket", memory_type) and self._is_allowed("GetObject", memory_type)
+            can_write = self._is_allowed("PutObject", memory_type)
+            can_delete = self._is_allowed("DeleteObject", memory_type)
             items.append(
                 {
-                    "memory_type": bucket,
-                    "name": _memory_type_label(bucket),
-                    "description": "",
-                    "item_count": count,
+                    "memory_type": memory_type,
+                    "name": str(row.get("name") or _memory_type_label(memory_type)),
+                    "description": str(row.get("description") or ""),
+                    "item_count": int(row.get("item_count") or 0),
+                    "created_at": row.get("created_at"),
+                    "updated_at": row.get("updated_at"),
                     "access": {
                         "view": can_read,
                         "save": can_write,
@@ -119,8 +81,6 @@ class PMWWalletService:
         return items
 
     def create_bucket(self, *, name: str, description: str, slug: str | None = None) -> dict[str, Any]:
-        if self.relational_store is None:
-            raise PMWWalletError("Dynamic bucket creation requires PostgreSQL-backed PMW storage.")
         if not self._is_allowed("PutObject", "goals"):
             raise PermissionError("You do not have permission to create new memory types.")
         created = self.relational_store.create_bucket(
@@ -145,8 +105,6 @@ class PMWWalletService:
         }
 
     def delete_bucket(self, *, bucket: str, confirmation_text: str) -> bool:
-        if self.relational_store is None:
-            raise PMWWalletError("Dynamic bucket deletion requires PostgreSQL-backed PMW storage.")
         bucket_slug = self._resolve_bucket(bucket)
         bucket_info = self.relational_store.get_bucket(learner_id=self.learner_id, bucket_slug=bucket_slug)
         if bucket_info is None:
@@ -159,87 +117,43 @@ class PMWWalletService:
         return self.relational_store.delete_bucket(learner_id=self.learner_id, bucket_slug=bucket_slug)
 
     def list_latest_memory(self, *, bucket: str | None = None, limit: int = 20) -> list[dict[str, Any]]:
-        if self.relational_store is not None:
-            bucket_slug = self._resolve_bucket(bucket) if bucket else None
-            rows = self.relational_store.list_latest_memories(
-                learner_id=self.learner_id,
-                bucket_slug=bucket_slug,
-                limit=limit,
-            )
-            filtered: list[dict[str, Any]] = []
-            for row in rows:
-                memory_type = str(row.get("memory_type") or "")
-                if not self._is_allowed("GetObject", memory_type):
-                    continue
-                filtered.append(self._record_view_from_relational(row))
-            return filtered
-
-        # Legacy S3 mode fallback.
-        all_items: list[dict[str, Any]] = []
-        target_buckets = [self._resolve_bucket(bucket)] if bucket else list(BUCKET_NAMES)
-        for item in target_buckets:
-            try:
-                all_items.extend(self.list_objects(bucket=item))
-            except PermissionError:
+        bucket_slug = self._resolve_bucket(bucket) if bucket else None
+        rows = self.relational_store.list_latest_memories(
+            learner_id=self.learner_id,
+            bucket_slug=bucket_slug,
+            limit=limit,
+        )
+        filtered: list[dict[str, Any]] = []
+        for row in rows:
+            memory_type = str(row.get("memory_type") or "")
+            if not self._is_allowed("GetObject", memory_type):
                 continue
-        all_items.sort(key=lambda item: item.get("updated_at") or "", reverse=True)
-        return all_items[: max(1, min(limit, 200))]
+            filtered.append(self._record_view(row))
+        return filtered
 
     def list_objects(self, *, bucket: str, prefix: str | None = None) -> list[dict[str, Any]]:
         bucket_slug = self._resolve_bucket(bucket)
-        if self.relational_store is not None:
-            if not self._is_allowed("ListBucket", bucket_slug) or not self._is_allowed("GetObject", bucket_slug):
-                raise PermissionError("You do not have permission to view this memory type.")
-            rows = self.relational_store.list_memories(
-                learner_id=self.learner_id,
-                bucket_slug=bucket_slug,
-                prefix=prefix,
-            )
-            return [self._record_view_from_relational(row) for row in rows]
-
-        assert self.object_store is not None
-        bucket_name = cast(MemoryBucketName, bucket_slug)
-        keys = self.object_store.list_objects(
+        if not self._is_allowed("ListBucket", bucket_slug) or not self._is_allowed("GetObject", bucket_slug):
+            raise PermissionError("You do not have permission to view this memory type.")
+        rows = self.relational_store.list_memories(
             learner_id=self.learner_id,
-            bucket=bucket_name,
-            principal=self.principal,
+            bucket_slug=bucket_slug,
             prefix=prefix,
         )
-        objects: list[dict[str, Any]] = []
-        for key in keys:
-            record = self.object_store.get_object(
-                learner_id=self.learner_id,
-                bucket=bucket_name,
-                key=key,
-                principal=self.principal,
-            )
-            objects.append(self._record_view(record))
-        objects.sort(key=lambda item: item.get("updated_at") or "", reverse=True)
-        return objects
+        return [self._record_view(row) for row in rows]
 
     def get_object(self, *, bucket: str, key: str) -> dict[str, Any]:
         bucket_slug = self._resolve_bucket(bucket)
-        if self.relational_store is not None:
-            if not self._is_allowed("GetObject", bucket_slug):
-                raise PermissionError("You do not have permission to view this memory type.")
-            row = self.relational_store.get_memory(
-                learner_id=self.learner_id,
-                bucket_slug=bucket_slug,
-                memory_key=key,
-            )
-            if row is None:
-                raise FileNotFoundError(f"Memory entry not found: {bucket_slug}/{key}")
-            return self._record_view_from_relational(row)
-
-        assert self.object_store is not None
-        bucket_name = cast(MemoryBucketName, bucket_slug)
-        record = self.object_store.get_object(
+        if not self._is_allowed("GetObject", bucket_slug):
+            raise PermissionError("You do not have permission to view this memory type.")
+        row = self.relational_store.get_memory(
             learner_id=self.learner_id,
-            bucket=bucket_name,
-            key=key,
-            principal=self.principal,
+            bucket_slug=bucket_slug,
+            memory_key=key,
         )
-        return self._record_view(record)
+        if row is None:
+            raise FileNotFoundError(f"Memory entry not found: {bucket_slug}/{key}")
+        return self._record_view(row)
 
     def put_text_object(
         self,
@@ -256,67 +170,64 @@ class PMWWalletService:
         if not memory_text:
             raise PMWWalletError("Memory text is required.")
         memory_title = (title or "").strip() or _default_title(memory_text)
-
-        if self.relational_store is not None:
-            if not self._is_allowed("PutObject", bucket_slug):
-                raise PermissionError("You do not have permission to save in this memory type.")
-            row = self.relational_store.upsert_memory(
-                learner_id=self.learner_id,
-                bucket_slug=bucket_slug,
-                memory_key=key,
-                title=memory_title,
-                content_text=memory_text,
-                tags=[item.strip() for item in (tags or []) if item.strip()],
-                attributes=attributes or {},
-                source="manual",
-            )
-            return self._record_view_from_relational(row)
-
-        assert self.object_store is not None
-        bucket_name = cast(MemoryBucketName, bucket_slug)
-        object_key = key.strip() if key else self._build_auto_key(memory_title)
-        payload = {
-            "title": memory_title,
-            "text": memory_text,
-            "tags": [item.strip() for item in (tags or []) if item.strip()],
-            "attributes": attributes or {},
-            "updated_by": self.owner_user_id,
-            "updated_at": utc_now_iso(),
-        }
-        embedding = _text_embedding(f"{memory_title}\n{memory_text}")
-        self.object_store.put_object(
+        if not self._is_allowed("PutObject", bucket_slug):
+            raise PermissionError("You do not have permission to save in this memory type.")
+        row = self.relational_store.upsert_memory(
             learner_id=self.learner_id,
-            bucket=bucket_name,
-            key=object_key,
-            payload=payload,
-            principal=self.principal,
-            metadata={
-                "source": "manual",
-                "embedding_model": "pmw-hash-v1",
-                "embedding": embedding,
-            },
+            bucket_slug=bucket_slug,
+            memory_key=key,
+            title=memory_title,
+            content_text=memory_text,
+            tags=[item.strip() for item in (tags or []) if item.strip()],
+            attributes=attributes or {},
+            source="manual",
         )
-        return self.get_object(bucket=bucket_slug, key=object_key)
+        return self._record_view(row)
 
     def delete_object(self, *, bucket: str, key: str) -> bool:
         bucket_slug = self._resolve_bucket(bucket)
-        if self.relational_store is not None:
-            if not self._is_allowed("DeleteObject", bucket_slug):
-                raise PermissionError("You do not have permission to remove this memory entry.")
-            return self.relational_store.delete_memory(
-                learner_id=self.learner_id,
-                bucket_slug=bucket_slug,
-                memory_key=key,
-            )
-
-        assert self.object_store is not None
-        bucket_name = cast(MemoryBucketName, bucket_slug)
-        return self.object_store.delete_object(
+        if not self._is_allowed("DeleteObject", bucket_slug):
+            raise PermissionError("You do not have permission to remove this memory entry.")
+        return self.relational_store.delete_memory(
             learner_id=self.learner_id,
-            bucket=bucket_name,
-            key=key,
-            principal=self.principal,
+            bucket_slug=bucket_slug,
+            memory_key=key,
         )
+
+    def fetch_context(self, *, query: str, limit: int = 8) -> dict[str, Any]:
+        text = query.strip()
+        if not text:
+            raise PMWWalletError("Query is required.")
+
+        # Anchor buckets: always include latest entry regardless of query relevance
+        ANCHOR_BUCKETS = ("profile", "goals", "schedule")
+        snapshot: dict[str, Any] = {}
+        anchor_ids: set[str] = set()
+        for anchor in ANCHOR_BUCKETS:
+            if not self._is_allowed("GetObject", anchor):
+                continue
+            rows = self.relational_store.list_latest_memories(
+                learner_id=self.learner_id,
+                bucket_slug=anchor,
+                limit=1,
+            )
+            if rows:
+                view = self._record_view(rows[0])
+                snapshot[anchor] = view
+                anchor_ids.add(str(view.get("entry_id") or ""))
+
+        # Semantic search across all buckets, then strip anchors already in snapshot
+        search_result = self.semantic_search(query=text, limit=limit + len(anchor_ids))
+        relevant = [
+            item for item in search_result["results"]
+            if str(item.get("entry_id") or "") not in anchor_ids
+        ][:limit]
+
+        return {
+            "query": text,
+            "snapshot": snapshot,
+            "relevant_memories": relevant,
+        }
 
     def semantic_search(
         self,
@@ -328,55 +239,17 @@ class PMWWalletService:
         text = query.strip()
         if not text:
             raise PMWWalletError("Search query is required.")
-
-        if self.relational_store is not None:
-            allowed_buckets = self._searchable_bucket_slugs(buckets)
-            results = self.relational_store.semantic_search(
-                learner_id=self.learner_id,
-                query=text,
-                bucket_slugs=allowed_buckets,
-                limit=limit,
-            )
-            return {
-                "query": text,
-                "limit": max(1, min(limit, 50)),
-                "results": [self._record_view_from_relational(item) | {"score": item.get("score", 0.0)} for item in results],
-            }
-
-        assert self.object_store is not None
-        search_buckets = [cast(MemoryBucketName, self._resolve_bucket(item)) for item in (buckets or list(BUCKET_NAMES))]
-        query_embedding = _text_embedding(text)
-        scored: list[dict[str, Any]] = []
-        for bucket in search_buckets:
-            if not self._is_allowed("ListBucket", bucket):
-                continue
-            if not self._is_allowed("GetObject", bucket):
-                continue
-            keys = self.object_store.list_objects(
-                learner_id=self.learner_id,
-                bucket=bucket,
-                principal=self.principal,
-            )
-            for key in keys:
-                record = self.object_store.get_object(
-                    learner_id=self.learner_id,
-                    bucket=bucket,
-                    key=key,
-                    principal=self.principal,
-                )
-                payload = record.get("payload") or {}
-                plain_text = _plain_text(payload)
-                embedding = _embedding_from_record(record, fallback_text=plain_text)
-                score = _cosine_similarity(query_embedding, embedding)
-                item = self._record_view(record)
-                item["score"] = round(score, 4)
-                scored.append(item)
-        scored.sort(key=lambda item: item.get("score") or 0.0, reverse=True)
-        top_n = max(1, min(limit, 30))
+        allowed_buckets = self._searchable_bucket_slugs(buckets)
+        results = self.relational_store.semantic_search(
+            learner_id=self.learner_id,
+            query=text,
+            bucket_slugs=allowed_buckets,
+            limit=limit,
+        )
         return {
             "query": text,
-            "limit": top_n,
-            "results": scored[:top_n],
+            "limit": max(1, min(limit, 50)),
+            "results": [self._record_view(item) | {"score": item.get("score", 0.0)} for item in results],
         }
 
     def connected_apps(self) -> list[dict[str, Any]]:
@@ -540,10 +413,6 @@ class PMWWalletService:
             "'remove goals <key>', or 'search <query> in goals'."
         )
 
-    def _build_auto_key(self, title: str) -> str:
-        stamp = utc_now_iso().replace("-", "").replace(":", "").replace("T", "_").replace("Z", "")
-        return f"manual/{_slug(title)}-{stamp}.json"
-
     def _is_allowed(self, action: str, bucket: str) -> bool:
         return self.cedar_authorizer.is_allowed(
             principal=self.principal,
@@ -554,8 +423,7 @@ class PMWWalletService:
     def _searchable_bucket_slugs(self, requested: list[str] | None) -> list[str] | None:
         known = {item["memory_type"]: item for item in self.list_buckets()}
         if not requested:
-            allowed = [slug for slug in known if self._is_allowed("GetObject", slug)]
-            return allowed
+            return [slug for slug in known if self._is_allowed("GetObject", slug)]
         resolved: list[str] = []
         for bucket in requested:
             slug = self._resolve_bucket(bucket)
@@ -569,20 +437,15 @@ class PMWWalletService:
         lowered = value.strip().lower().replace("-", "_")
         lowered = re.sub(r"\s+", "_", lowered)
         alias_map: dict[str, str] = {
+            "learner_profile": "profile",
             "learning_goals": "goals",
             "learning_progress": "progress",
             "performance_history": "performance",
+            "gaps": "knowledge_gaps",
             "learning_preferences": "preferences",
-            "study_context": "constraints_context",
-            "saved_materials": "resources",
+            "deadlines": "schedule",
         }
         lowered = alias_map.get(lowered, lowered)
-
-        if self.relational_store is None:
-            if lowered not in BUCKET_NAMES:
-                raise PMWWalletError(f"Unknown memory type: {value!r}")
-            return lowered
-
         buckets = self.relational_store.list_buckets(learner_id=self.learner_id)
         by_slug = {str(item.get("memory_type") or ""): item for item in buckets}
         by_name = {
@@ -597,20 +460,16 @@ class PMWWalletService:
         raise PMWWalletError(f"Unknown memory type: {value!r}")
 
     def _memory_type_name(self, bucket_slug: str) -> str:
-        if self.relational_store is not None:
-            bucket = self.relational_store.get_bucket(learner_id=self.learner_id, bucket_slug=bucket_slug)
-            if bucket and bucket.get("name"):
-                return str(bucket["name"])
+        bucket = self.relational_store.get_bucket(learner_id=self.learner_id, bucket_slug=bucket_slug)
+        if bucket and bucket.get("name"):
+            return str(bucket["name"])
         return _memory_type_label(bucket_slug)
 
     def _available_memory_types(self) -> list[str]:
-        if self.relational_store is not None:
-            buckets = self.relational_store.list_buckets(learner_id=self.learner_id)
-            memory_types = [str(item.get("memory_type") or "").strip() for item in buckets]
-            return [item for item in memory_types if item]
-        return list(BUCKET_NAMES)
+        buckets = self.relational_store.list_buckets(learner_id=self.learner_id)
+        return [str(item.get("memory_type") or "").strip() for item in buckets if item.get("memory_type")]
 
-    def _record_view_from_relational(self, record: dict[str, Any]) -> dict[str, Any]:
+    def _record_view(self, record: dict[str, Any]) -> dict[str, Any]:
         memory_type = str(record.get("memory_type") or "")
         title = str(record.get("title") or "").strip() or "Saved note"
         plain_text = str(record.get("plain_text") or "")
@@ -643,36 +502,6 @@ class PMWWalletService:
                 "embedding_model": record.get("embedding_model") or "pmw-hash-v2",
             },
             "vector_dims": int(record.get("vector_dims") or 0),
-        }
-
-    def _record_view(self, record: dict[str, Any]) -> dict[str, Any]:
-        payload = record.get("payload") or {}
-        metadata = record.get("metadata") or {}
-        embedding = metadata.get("embedding")
-        vector_dims = len(embedding) if isinstance(embedding, list) else 0
-        memory_type = str(record.get("bucket") or "")
-        key = str(record.get("key") or "")
-        plain_text = _plain_text(payload)
-        title = str(payload.get("title") or "").strip() or _default_title(plain_text)
-        source = str(metadata.get("source") or "manual")
-        changed_by = _changed_by_label(source)
-        short_summary = _short_summary(plain_text or title)
-        return {
-            "memory_type": memory_type,
-            "memory_type_name": _memory_type_label(memory_type),
-            "entry_id": key,
-            "key": key,
-            "title": title,
-            "updated_at": record.get("updated_at"),
-            "plain_text": plain_text,
-            "short_summary": short_summary,
-            "changed_by": changed_by,
-            "payload": payload,
-            "metadata": {
-                "source": source,
-                "embedding_model": metadata.get("embedding_model"),
-            },
-            "vector_dims": vector_dims,
         }
 
     def _connected_app_view(self, record: dict[str, Any]) -> dict[str, Any]:
@@ -783,75 +612,10 @@ def _cedar_permission_label(action: str, memory_label: str) -> str:
     return labels.get(action, f"{action} in {memory_label}")
 
 
-def _slug(value: str) -> str:
-    candidate = NON_ALNUM.sub("-", value.lower()).strip("-")
-    if not candidate:
-        return "memory"
-    return candidate[:40]
-
-
 def _default_title(text: str) -> str:
     lines = text.strip().splitlines()
     sentence = lines[0] if lines else "Saved note"
     return truncate_text(sentence, 80)
-
-
-def _plain_text(payload: Any) -> str:
-    if isinstance(payload, str):
-        return payload
-    if isinstance(payload, dict):
-        preferred = ("title", "text", "description", "notes", "topic", "status", "due_at", "url")
-        parts: list[str] = []
-        for key in preferred:
-            value = payload.get(key)
-            if value is None:
-                continue
-            text = str(value).strip()
-            if not text:
-                continue
-            parts.append(f"{key}: {text}")
-        if parts:
-            return "\n".join(parts)
-        compact = {key: value for key, value in payload.items() if key not in {"provenance", "embedding"}}
-        return json.dumps(compact, ensure_ascii=True, sort_keys=True)
-    return str(payload)
-
-
-def _embedding_from_record(record: dict[str, Any], *, fallback_text: str) -> list[float]:
-    metadata = record.get("metadata") or {}
-    embedding = metadata.get("embedding")
-    if isinstance(embedding, list) and embedding and all(isinstance(item, (int, float)) for item in embedding):
-        return [float(item) for item in embedding]
-    return _text_embedding(fallback_text)
-
-
-def _text_embedding(text: str, *, dims: int = VECTOR_DIMS) -> list[float]:
-    vector = [0.0 for _ in range(dims)]
-    tokens = [token for token in NON_ALNUM.sub(" ", text.lower()).split() if token]
-    if not tokens:
-        return vector
-    for token in tokens:
-        digest = hashlib.sha256(token.encode("utf-8")).digest()
-        idx = digest[0] % dims
-        sign = 1.0 if digest[1] % 2 == 0 else -1.0
-        weight = 1.0 + (digest[2] / 255.0)
-        vector[idx] += sign * weight
-    norm = math.sqrt(sum(item * item for item in vector))
-    if norm <= 0:
-        return vector
-    return [item / norm for item in vector]
-
-
-def _cosine_similarity(left: list[float], right: list[float]) -> float:
-    if not left or not right:
-        return 0.0
-    size = min(len(left), len(right))
-    dot = sum(left[index] * right[index] for index in range(size))
-    left_norm = math.sqrt(sum(item * item for item in left[:size]))
-    right_norm = math.sqrt(sum(item * item for item in right[:size]))
-    if left_norm <= 0 or right_norm <= 0:
-        return 0.0
-    return dot / (left_norm * right_norm)
 
 
 def _unquote(value: str) -> str:

@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Authorize App — Memory Wallet</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: #f5f5f7;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      color: #1d1d1f;
+    }
+
+    .card {
+      background: #fff;
+      border-radius: 16px;
+      box-shadow: 0 4px 24px rgba(0,0,0,.10);
+      width: 100%;
+      max-width: 560px;
+      overflow: hidden;
+    }
+
+    .card-header {
+      padding: 28px 28px 20px;
+      border-bottom: 1px solid #e5e5ea;
+    }
+
+    .brand { display: flex; align-items: center; gap: 10px; margin-bottom: 18px; }
+    .brand-icon {
+      width: 36px; height: 36px; border-radius: 8px;
+      background: #4f46e5; display: flex; align-items: center; justify-content: center;
+      color: #fff; font-size: 18px; font-weight: 700;
+    }
+    .brand-name { font-size: 15px; font-weight: 600; color: #6366f1; }
+
+    .app-info { display: flex; align-items: center; gap: 14px; }
+    .app-avatar {
+      width: 48px; height: 48px; border-radius: 12px;
+      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+      display: flex; align-items: center; justify-content: center;
+      color: #fff; font-size: 22px; font-weight: 700; flex-shrink: 0;
+    }
+    .app-title { font-size: 20px; font-weight: 700; }
+    .app-subtitle { font-size: 13px; color: #6e6e73; margin-top: 2px; }
+
+    .card-body { padding: 24px 28px; }
+
+    .section-label {
+      font-size: 11px; font-weight: 600; color: #6e6e73;
+      text-transform: uppercase; letter-spacing: .06em;
+      margin-bottom: 12px;
+    }
+
+    /* Permission grid */
+    .perm-grid {
+      border: 1px solid #e5e5ea;
+      border-radius: 10px;
+      overflow: hidden;
+    }
+    .perm-header {
+      display: grid;
+      grid-template-columns: 1fr repeat(4, 68px);
+      background: #f5f5f7;
+      padding: 8px 14px;
+      border-bottom: 1px solid #e5e5ea;
+    }
+    .perm-header-cell {
+      font-size: 11px; font-weight: 600; color: #6e6e73;
+      text-transform: uppercase; letter-spacing: .05em;
+      text-align: center;
+    }
+    .perm-header-cell:first-child { text-align: left; }
+
+    .perm-row {
+      display: grid;
+      grid-template-columns: 1fr repeat(4, 68px);
+      padding: 10px 14px;
+      align-items: center;
+      border-bottom: 1px solid #f2f2f7;
+    }
+    .perm-row:last-child { border-bottom: none; }
+    .perm-row:hover { background: #fafafa; }
+
+    .bucket-dot {
+      display: inline-block; width: 8px; height: 8px;
+      border-radius: 50%; margin-right: 8px; vertical-align: middle;
+    }
+    .bucket-name { font-size: 13px; font-weight: 500; }
+
+    .perm-cell { display: flex; justify-content: center; align-items: center; }
+
+    /* Toggle */
+    .toggle { position: relative; width: 36px; height: 20px; }
+    .toggle input { opacity: 0; width: 0; height: 0; position: absolute; }
+    .toggle-track {
+      position: absolute; inset: 0; border-radius: 20px;
+      background: #d1d1d6; cursor: pointer; transition: background .2s;
+    }
+    .toggle-track::after {
+      content: ''; position: absolute;
+      width: 16px; height: 16px; border-radius: 50%;
+      background: #fff; top: 2px; left: 2px;
+      transition: transform .2s;
+      box-shadow: 0 1px 3px rgba(0,0,0,.25);
+    }
+    .toggle input:checked + .toggle-track { background: #4f46e5; }
+    .toggle input:checked + .toggle-track::after { transform: translateX(16px); }
+
+    /* Scope chips */
+    .scopes { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 20px; }
+    .scope-chip {
+      font-size: 12px; background: #eef2ff; color: #4338ca;
+      padding: 3px 10px; border-radius: 20px; font-weight: 500;
+    }
+
+    /* Bulk controls */
+    .bulk-row {
+      display: flex; align-items: center; justify-content: space-between;
+      margin-bottom: 10px;
+    }
+    .bulk-btn {
+      font-size: 12px; color: #4f46e5; background: none;
+      border: none; cursor: pointer; font-weight: 500; padding: 2px 0;
+    }
+    .bulk-btn:hover { text-decoration: underline; }
+
+    /* Buttons */
+    .card-footer {
+      padding: 20px 28px 24px;
+      display: flex; gap: 10px; justify-content: flex-end;
+      border-top: 1px solid #f2f2f7;
+    }
+    .btn {
+      padding: 10px 22px; border-radius: 8px;
+      font-size: 14px; font-weight: 600; cursor: pointer;
+      border: none; transition: opacity .15s;
+    }
+    .btn:hover { opacity: .88; }
+    .btn-deny { background: #f5f5f7; color: #1d1d1f; }
+    .btn-allow { background: #4f46e5; color: #fff; }
+
+    /* Dot colours by bucket */
+    .dot-profile       { background: #6366f1; }
+    .dot-goals         { background: #f59e0b; }
+    .dot-progress      { background: #3b82f6; }
+    .dot-performance   { background: #10b981; }
+    .dot-knowledge_gaps{ background: #ef4444; }
+    .dot-mastery       { background: #8b5cf6; }
+    .dot-preferences   { background: #ec4899; }
+    .dot-schedule      { background: #14b8a6; }
+
+    .error-banner {
+      background: #fef2f2; border: 1px solid #fecaca;
+      color: #991b1b; padding: 12px 16px; border-radius: 8px;
+      font-size: 13px; margin-bottom: 16px; display: none;
+    }
+  </style>
+</head>
+<body>
+<div class="card">
+  <div class="card-header">
+    <div class="brand">
+      <div class="brand-icon">M</div>
+      <span class="brand-name">Memory Wallet</span>
+    </div>
+    <div class="app-info">
+      <div class="app-avatar" id="appAvatar">A</div>
+      <div>
+        <div class="app-title" id="appTitle">Application</div>
+        <div class="app-subtitle">is requesting access to your learner memory</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card-body">
+    <div class="error-banner" id="errorBanner"></div>
+
+    <div class="section-label">Requested scopes</div>
+    <div class="scopes" id="scopeChips"></div>
+
+    <div class="section-label">Bucket permissions</div>
+    <div class="bulk-row">
+      <span style="font-size:12px;color:#6e6e73;">Select per-bucket access below</span>
+      <span>
+        <button class="bulk-btn" onclick="setAll(true)">Grant all</button>
+        &nbsp;·&nbsp;
+        <button class="bulk-btn" onclick="setAll(false)">Revoke all</button>
+      </span>
+    </div>
+
+    <div class="perm-grid">
+      <div class="perm-header">
+        <div class="perm-header-cell">Bucket</div>
+        <div class="perm-header-cell">List</div>
+        <div class="perm-header-cell">Read</div>
+        <div class="perm-header-cell">Write</div>
+        <div class="perm-header-cell">Delete</div>
+      </div>
+      <div id="permRows"></div>
+    </div>
+  </div>
+
+  <div class="card-footer">
+    <button class="btn btn-deny" onclick="deny()">Deny</button>
+    <button class="btn btn-allow" onclick="allow()">Allow Access</button>
+  </div>
+</div>
+
+<script>
+  const ACTIONS = ['ListBucket', 'GetObject', 'PutObject', 'DeleteObject'];
+  const ACTION_LABELS = { ListBucket: 'List', GetObject: 'Read', PutObject: 'Write', DeleteObject: 'Delete' };
+  const BUCKETS = ['profile','goals','progress','performance','knowledge_gaps','mastery','preferences','schedule'];
+  const BUCKET_LABELS = {
+    profile: 'Learner Profile', goals: 'Learning Goals', progress: 'Learning Progress',
+    performance: 'Performance History', knowledge_gaps: 'Knowledge Gaps', mastery: 'Mastery',
+    preferences: 'Learning Preferences', schedule: 'Schedule & Deadlines',
+  };
+
+  const params = new URLSearchParams(window.location.search);
+  const clientId     = params.get('client_id') || '';
+  const redirectUri  = params.get('redirect_uri') || '';
+  const codeChallenge= params.get('code_challenge') || '';
+  const state        = params.get('state') || '';
+  const scopeStr     = params.get('scope') || 'mcp:memory:read';
+  const scopes       = scopeStr.split(' ').filter(Boolean);
+
+  // Derive default permissions from scopes
+  const hasRead  = scopes.includes('mcp:memory:read');
+  const hasWrite = scopes.includes('mcp:memory:write');
+
+  // App name from client_id
+  const appName = clientId.replace(/[-_]/g, ' ').replace(/\b\w/g, c => c.toUpperCase()) || 'Unknown App';
+  document.getElementById('appTitle').textContent = appName;
+  document.getElementById('appAvatar').textContent = appName.charAt(0).toUpperCase();
+
+  // Scope chips
+  const scopeLabels = {
+    'mcp:memory:read': 'Read memory', 'mcp:memory:write': 'Write memory',
+    'mcp:resources:read': 'Read saved materials', 'mcp:performance:read': 'Read performance',
+  };
+  const chipsEl = document.getElementById('scopeChips');
+  scopes.forEach(s => {
+    const chip = document.createElement('span');
+    chip.className = 'scope-chip';
+    chip.textContent = scopeLabels[s] || s;
+    chipsEl.appendChild(chip);
+  });
+
+  // Build permission rows
+  const permRows = document.getElementById('permRows');
+  BUCKETS.forEach(bucket => {
+    const row = document.createElement('div');
+    row.className = 'perm-row';
+
+    const nameCell = document.createElement('div');
+    nameCell.innerHTML = `<span class="bucket-dot dot-${bucket}"></span><span class="bucket-name">${BUCKET_LABELS[bucket]}</span>`;
+    row.appendChild(nameCell);
+
+    ACTIONS.forEach(action => {
+      const cell = document.createElement('div');
+      cell.className = 'perm-cell';
+      const defaultOn = (action === 'ListBucket' || action === 'GetObject') ? hasRead
+                      : (action === 'PutObject') ? hasWrite
+                      : false; // DeleteObject off by default
+      const label = document.createElement('label');
+      label.className = 'toggle';
+      label.innerHTML = `
+        <input type="checkbox" id="perm_${bucket}_${action}" ${defaultOn ? 'checked' : ''}>
+        <span class="toggle-track"></span>
+      `;
+      cell.appendChild(label);
+      row.appendChild(cell);
+    });
+
+    permRows.appendChild(row);
+  });
+
+  function setAll(value) {
+    BUCKETS.forEach(b => ACTIONS.forEach(a => {
+      const el = document.getElementById(`perm_${b}_${a}`);
+      if (el) el.checked = value;
+    }));
+  }
+
+  function buildCedarPermissions() {
+    const perms = {};
+    BUCKETS.forEach(b => {
+      perms[b] = {};
+      ACTIONS.forEach(a => {
+        perms[b][a] = document.getElementById(`perm_${b}_${a}`)?.checked || false;
+      });
+    });
+    return perms;
+  }
+
+  function showError(msg) {
+    const el = document.getElementById('errorBanner');
+    el.textContent = msg;
+    el.style.display = 'block';
+  }
+
+  function deny() {
+    if (redirectUri) {
+      const url = new URL(redirectUri);
+      url.searchParams.set('error', 'access_denied');
+      if (state) url.searchParams.set('state', state);
+      window.location.href = url.toString();
+    }
+  }
+
+  async function allow() {
+    if (!clientId || !redirectUri || !codeChallenge) {
+      showError('Invalid authorization request — missing required parameters.');
+      return;
+    }
+    const cedarPermissions = buildCedarPermissions();
+    try {
+      const res = await fetch('/oauth/authorize', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          client_id: clientId,
+          redirect_uri: redirectUri,
+          code_challenge: codeChallenge,
+          scopes,
+          cedar_permissions: cedarPermissions,
+          state,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) { showError(data.error || 'Authorization failed.'); return; }
+      window.location.href = data.redirect_to;
+    } catch (e) {
+      showError('Network error — please try again.');
+    }
+  }
+</script>
+</body>
+</html>

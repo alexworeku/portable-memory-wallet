@@ -9,12 +9,14 @@ from backend.schema import MemoryBucketName
 CedarAction = Literal["ListBucket", "GetObject", "PutObject", "DeleteObject"]
 
 BUCKET_NAMES: tuple[MemoryBucketName, ...] = (
+    "profile",
     "goals",
     "progress",
     "performance",
+    "knowledge_gaps",
+    "mastery",
     "preferences",
-    "constraints_context",
-    "resources",
+    "schedule",
 )
 
 

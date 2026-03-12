@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlencode, urlparse
 
+from backend.oauth_store import OAuthStore
 from backend.runtime import build_wallet_service_from_env
 from backend.wallet import PMWWalletError, PMWWalletService
 
@@ -16,6 +18,7 @@ FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 
 class PMWUIHandler(SimpleHTTPRequestHandler):
     wallet_service: PMWWalletService
+    oauth_store: OAuthStore
 
     def __init__(self, *args: Any, directory: str | None = None, **kwargs: Any) -> None:
         super().__init__(*args, directory=directory, **kwargs)
@@ -23,6 +26,29 @@ class PMWUIHandler(SimpleHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
         path = parsed.path
+
+        if path == "/.well-known/oauth-authorization-server":
+            base = self._base_url()
+            self._send_json(200, {
+                "issuer": base,
+                "authorization_endpoint": f"{base}/oauth/authorize",
+                "token_endpoint": f"{base}/oauth/token",
+                "response_types_supported": ["code"],
+                "grant_types_supported": ["authorization_code"],
+                "code_challenge_methods_supported": ["S256"],
+                "scopes_supported": [
+                    "mcp:memory:read",
+                    "mcp:memory:write",
+                ],
+                "token_endpoint_auth_methods_supported": ["none"],
+            })
+            return
+
+        if path == "/oauth/authorize":
+            # Serve the consent page as a static file
+            self.path = "/oauth_consent.html"
+            super().do_GET()
+            return
 
         if path == "/connected-apps":
             self.path = "/connected_apps.html"
@@ -101,6 +127,82 @@ class PMWUIHandler(SimpleHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
 
+        if path == "/oauth/authorize":
+            payload = self._read_json_body()
+            client_id     = str(payload.get("client_id") or "").strip()
+            redirect_uri  = str(payload.get("redirect_uri") or "").strip()
+            code_challenge= str(payload.get("code_challenge") or "").strip()
+            scopes        = [str(s) for s in payload.get("scopes") or []]
+            cedar_perms   = payload.get("cedar_permissions")
+            state         = str(payload.get("state") or "").strip()
+            if not client_id or not redirect_uri or not code_challenge:
+                self._send_json(400, {"error": "client_id, redirect_uri, and code_challenge are required"})
+                return
+            if not isinstance(cedar_perms, dict):
+                self._send_json(400, {"error": "cedar_permissions must be an object"})
+                return
+            code = self.oauth_store.create_auth_code(
+                client_id=client_id,
+                redirect_uri=redirect_uri,
+                code_challenge=code_challenge,
+                scopes=scopes,
+                cedar_permissions=cedar_perms,
+            )
+            qs = {"code": code}
+            if state:
+                qs["state"] = state
+            redirect_to = redirect_uri + ("&" if "?" in redirect_uri else "?") + urlencode(qs)
+            self._send_json(200, {"redirect_to": redirect_to})
+            return
+
+        if path == "/oauth/token":
+            payload = self._read_json_body()
+            grant_type    = str(payload.get("grant_type") or "")
+            code          = str(payload.get("code") or "").strip()
+            client_id     = str(payload.get("client_id") or "").strip()
+            redirect_uri  = str(payload.get("redirect_uri") or "").strip()
+            code_verifier = str(payload.get("code_verifier") or "").strip()
+            if grant_type != "authorization_code":
+                self._send_json(400, {"error": "unsupported_grant_type"})
+                return
+            if not code or not client_id or not redirect_uri or not code_verifier:
+                self._send_json(400, {"error": "code, client_id, redirect_uri, and code_verifier are required"})
+                return
+            auth_code = self.oauth_store.exchange_code(
+                code=code,
+                client_id=client_id,
+                redirect_uri=redirect_uri,
+                code_verifier=code_verifier,
+            )
+            if auth_code is None:
+                self._send_json(400, {"error": "invalid_grant"})
+                return
+            user_id = self.wallet_service.owner_user_id
+            access_token = self.oauth_store.create_access_token(
+                client_id=client_id,
+                user_id=user_id,
+                scopes=auth_code.scopes,
+                cedar_permissions=auth_code.cedar_permissions,
+            )
+            # Persist as a connected app grant
+            self.wallet_service.grant_store.upsert(
+                user_id=user_id,
+                client_id=client_id,
+                scopes=auth_code.scopes,
+            )
+            self.wallet_service.grant_store.update_management(
+                user_id=user_id,
+                client_id=client_id,
+                cedar_permissions=auth_code.cedar_permissions,
+            )
+            self._send_json(200, {
+                "access_token": access_token.token,
+                "token_type": "Bearer",
+                "expires_in": OAuthStore.TOKEN_TTL_DAYS * 86400,
+                "scope": " ".join(access_token.scopes),
+            })
+            return
+
         if path == "/api/wallet/object":
             payload = self._read_json_body()
             bucket = str(payload.get("bucket") or "").strip()
@@ -126,6 +228,16 @@ class PMWUIHandler(SimpleHTTPRequestHandler):
             slug = str(payload.get("slug") or "").strip() or None
             bucket = self.wallet_service.create_bucket(name=name, description=description, slug=slug)
             self._send_json(200, {"bucket": bucket, "status": "created"})
+            return
+        if path == "/api/wallet/context":
+            payload = self._read_json_body()
+            query = str(payload.get("query") or "").strip()
+            if not query:
+                self._send_json(400, {"error": "query is required"})
+                return
+            limit = min(int(payload.get("limit") or 8), 20)
+            result = self.wallet_service.fetch_context(query=query, limit=limit)
+            self._send_json(200, result)
             return
         if path == "/api/wallet/search":
             payload = self._read_json_body()
@@ -239,6 +351,11 @@ class PMWUIHandler(SimpleHTTPRequestHandler):
 
         self._send_json(404, {"error": "Not found"})
 
+    def _base_url(self) -> str:
+        host = self.headers.get("Host") or "localhost:8090"
+        scheme = "https" if self.headers.get("X-Forwarded-Proto") == "https" else "http"
+        return f"{scheme}://{host}"
+
     def _read_json_body(self) -> dict[str, Any]:
         length = int(self.headers.get("Content-Length") or "0")
         if length <= 0:
@@ -284,19 +401,19 @@ def run_server(host: str, port: int) -> None:
     if not FRONTEND_DIR.exists():
         raise RuntimeError(f"PMW frontend directory not found: {FRONTEND_DIR}")
     wallet_service, runtime = build_wallet_service_from_env()
+    oauth_store_path = os.getenv("PMW_OAUTH_TOKEN_DB_PATH", "./oauth_tokens.json")
+    oauth_store = OAuthStore(oauth_store_path)
 
     class BoundHandler(PMWUIHandler):
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             super().__init__(*args, directory=str(FRONTEND_DIR), **kwargs)
 
     BoundHandler.wallet_service = wallet_service
+    BoundHandler.oauth_store = oauth_store
 
     httpd = ThreadingHTTPServer((host, port), BoundHandler)
     print(f"PMW UI running at http://{host}:{port}")
-    print(f"Memory bucket root: {runtime['memory_bucket_root']}")
-    print(f"PMW storage mode: {'postgres' if runtime['use_postgres'] else 's3-file'}")
-    if runtime["use_postgres"]:
-        print(f"PMW PostgreSQL DSN: {runtime['postgres_dsn']}")
+    print(f"PMW PostgreSQL DSN: {runtime['postgres_dsn']}")
     print(f"Connected app grant DB: {runtime['grant_db_path']}")
     print("Press Ctrl+C to stop.")
     try:

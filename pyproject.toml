@@ -5,7 +5,12 @@ description = "Portable Memory Wallet — backend API + frontend UI"
 requires-python = ">=3.11"
 dependencies = [
   "pydantic>=2.7.0",
+  "mcp>=1.0.0",
+  "uvicorn>=0.29.0",
 ]
+
+[project.scripts]
+pmw-mcp = "backend.mcp_server:main"
 
 [build-system]
 requires = ["setuptools>=68", "wheel"]
