@@ -5,7 +5,7 @@ import json
 import re
 import shutil
 import subprocess
-from datetime import datetime
+from datetime import datetime, timezone
 from dataclasses import dataclass
 from typing import Any
 
@@ -115,6 +115,19 @@ class PMWPostgresStore:
 
         CREATE INDEX IF NOT EXISTS idx_pmw_buckets_learner ON pmw_buckets (learner_id);
         CREATE INDEX IF NOT EXISTS idx_pmw_memories_lookup ON pmw_memories (learner_id, bucket_slug, updated_at DESC);
+
+        CREATE TABLE IF NOT EXISTS pmw_access_log (
+            id BIGSERIAL PRIMARY KEY,
+            logged_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            learner_id TEXT NOT NULL,
+            app_id TEXT NOT NULL,
+            action TEXT NOT NULL,
+            bucket_slug TEXT NOT NULL DEFAULT '',
+            memory_key TEXT NOT NULL DEFAULT '',
+            details TEXT NOT NULL DEFAULT ''
+        );
+        CREATE INDEX IF NOT EXISTS idx_pmw_access_log_lookup
+            ON pmw_access_log (learner_id, app_id, logged_at DESC);
         """
         self._execute(schema_sql)
 
@@ -253,11 +266,15 @@ class PMWPostgresStore:
         *,
         learner_id: str,
         bucket_slug: str | None = None,
+        source_prefix: str | None = None,
         limit: int = 30,
     ) -> list[dict[str, Any]]:
         where_bucket = ""
         if bucket_slug and bucket_slug.strip():
             where_bucket = f"AND m.bucket_slug = {self._q(self.slugify(bucket_slug))}"
+        where_source = ""
+        if source_prefix and source_prefix.strip():
+            where_source = f"AND m.source LIKE {self._q(source_prefix.strip())} || '%'"
         sql = f"""
         SELECT COALESCE(json_agg(row_to_json(t) ORDER BY t.updated_at DESC), '[]'::json)::text
         FROM (
@@ -281,6 +298,7 @@ class PMWPostgresStore:
              AND b.bucket_slug = m.bucket_slug
             WHERE m.learner_id = {self._q(learner_id)}
               {where_bucket}
+              {where_source}
             ORDER BY m.updated_at DESC
             LIMIT {max(1, min(limit, 200))}
         ) t;
@@ -404,6 +422,87 @@ class PMWPostgresStore:
             raise PMWPostgresError("Memory save failed.")
         return record
 
+    def bulk_upsert_memories(
+        self,
+        *,
+        learner_id: str,
+        entries: list[dict[str, Any]],
+        batch_size: int = 200,
+    ) -> int:
+        """
+        Bulk-upsert memory entries in batches of `batch_size` rows per SQL statement.
+        Each entry must have: bucket_slug, memory_key, title, content_text,
+        tags (list[str]), attributes (dict), source (str).
+        Returns total number of rows processed.
+        """
+        if not entries:
+            return 0
+
+        # Pre-compute all derived fields in Python (no DB round-trip per row)
+        rows: list[tuple] = []
+        for e in entries:
+            slug  = self.slugify(e["bucket_slug"])
+            key   = self._normalize_key(e["memory_key"])
+            text  = (e.get("content_text") or "").strip()
+            if not text:
+                continue
+            title = (e.get("title") or "").strip() or self.default_title(text)
+            tags  = [t.strip() for t in (e.get("tags") or []) if t and t.strip()]
+            attrs = e.get("attributes") or {}
+            src   = (e.get("source") or "manual").strip()
+
+            embedding  = self.text_embedding(f"{title}\n{text}")
+            summary    = self._summary(text)
+            word_count = len([w for w in text.split() if w])
+            char_count = len(text)
+
+            rows.append((learner_id, slug, key, title, text,
+                         tags, attrs, embedding, src,
+                         summary, word_count, char_count))
+
+        total = 0
+        for i in range(0, len(rows), batch_size):
+            batch = rows[i : i + batch_size]
+            values_parts = []
+            for r in batch:
+                (lid, slug, key, title, text, tags, attrs, emb, src, summary, wc, cc) = r
+                values_parts.append(
+                    f"  ({self._q(lid)}, {self._q(slug)}, {self._q(key)}, "
+                    f"{self._q(title)}, {self._q(text)}, "
+                    f"{self._text_array(tags)}, {self._jsonb(attrs)}, "
+                    f"{self._float_array(emb)}, 'pmw-hash-v2', "
+                    f"{self._q(src)}, {self._q(summary)}, "
+                    f"{wc}, {cc}, NOW(), NOW())"
+                )
+            sql = f"""
+INSERT INTO pmw_memories (
+    learner_id, bucket_slug, memory_key,
+    title, content_text,
+    tags, attributes,
+    content_embedding, embedding_model,
+    source, summary, word_count, char_count,
+    created_at, updated_at
+) VALUES
+{',\n'.join(values_parts)}
+ON CONFLICT (learner_id, bucket_slug, memory_key)
+DO UPDATE SET
+    title             = EXCLUDED.title,
+    content_text      = EXCLUDED.content_text,
+    tags              = EXCLUDED.tags,
+    attributes        = EXCLUDED.attributes,
+    content_embedding = EXCLUDED.content_embedding,
+    embedding_model   = EXCLUDED.embedding_model,
+    source            = EXCLUDED.source,
+    summary           = EXCLUDED.summary,
+    word_count        = EXCLUDED.word_count,
+    char_count        = EXCLUDED.char_count,
+    updated_at        = NOW();
+"""
+            self._execute(sql)
+            total += len(batch)
+
+        return total
+
     def delete_memory(self, *, learner_id: str, bucket_slug: str, memory_key: str) -> bool:
         slug = self.slugify(bucket_slug)
         key = self._normalize_key(memory_key)
@@ -478,6 +577,54 @@ class PMWPostgresStore:
         ranked.sort(key=lambda item: item.get("score") or 0.0, reverse=True)
         top_n = max(1, min(limit, 50))
         return ranked[:top_n]
+
+    def log_access(
+        self,
+        *,
+        learner_id: str,
+        app_id: str,
+        action: str,
+        bucket_slug: str = "",
+        memory_key: str = "",
+        details: str = "",
+    ) -> None:
+        sql = f"""
+        INSERT INTO pmw_access_log (learner_id, app_id, action, bucket_slug, memory_key, details)
+        VALUES ({self._q(learner_id)}, {self._q(app_id)}, {self._q(action)},
+                {self._q(bucket_slug)}, {self._q(memory_key)}, {self._q(details)});
+        """
+        try:
+            self._execute(sql)
+        except Exception:
+            pass  # Never let logging break the main operation
+
+    def get_access_log(
+        self,
+        *,
+        learner_id: str,
+        app_id: str | None = None,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        where_app = f"AND app_id = {self._q(app_id)}" if app_id else ""
+        sql = f"""
+        SELECT COALESCE(json_agg(row_to_json(t) ORDER BY t.logged_at DESC), '[]'::json)::text
+        FROM (
+            SELECT
+                id,
+                logged_at::text AS logged_at,
+                app_id,
+                action,
+                bucket_slug,
+                memory_key,
+                details
+            FROM pmw_access_log
+            WHERE learner_id = {self._q(learner_id)}
+              {where_app}
+            ORDER BY logged_at DESC
+            LIMIT {max(1, min(limit, 200))}
+        ) t;
+        """
+        return self._query_json_array(sql)
 
     def _upsert_bucket(
         self,
@@ -586,7 +733,7 @@ class PMWPostgresStore:
     @staticmethod
     def build_auto_key(title: str) -> str:
         slug = NON_ALNUM.sub("-", title.lower()).strip("-")[:40] or "note"
-        return f"manual/{slug}-{datetime.utcnow().strftime('%Y%m%d_%H%M%S')}.json"
+        return f"manual/{slug}-{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}.json"
 
     @staticmethod
     def default_title(text: str) -> str:

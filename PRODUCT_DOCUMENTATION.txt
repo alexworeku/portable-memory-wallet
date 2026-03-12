@@ -1,0 +1,198 @@
+PRODUCT DOCUMENTATION
+Portable Memory Wallet (PMW)
+Generated from current codebase state on 2026-03-12
+
+1) Product Summary
+PMW is a local-first memory wallet for learner context. It provides:
+- A browser UI for viewing and managing memory entries by bucket.
+- A REST API for wallet operations, connected app management, and OAuth flows.
+- An MCP server (HTTP/SSE) for LLM clients to read/write learner memory with scoped permissions.
+- PostgreSQL-backed persistence for buckets and memory records.
+- JSON-file persistence for OAuth access tokens and connected app grants.
+
+2) Current Repository Structure
+- backend/
+  - server.py: HTTP server for REST APIs + static frontend.
+  - wallet.py: main service layer (validation, authorization, business logic).
+  - postgres_store.py: storage adapter using psql subprocess calls.
+  - mcp_server.py: FastMCP server with Bearer auth middleware.
+  - cedar_auth.py: Cedar-style policy engine.
+  - grant_store.py: connected app grant records in JSON.
+  - oauth_store.py: OAuth authorization-code + token store.
+  - runtime.py: environment wiring and service construction.
+- frontend/
+  - index.html, app.js, styles.css: wallet SPA.
+  - oauth_consent.html: OAuth consent/permission UI.
+- tests/
+  - test_mcp_tools.py: OAuth/authz/MCP tool tests.
+- pyproject.toml: package metadata and CLI script entrypoint.
+
+3) Core Capabilities
+- Bucketed memory model with CRUD operations on memory objects.
+- Semantic search over saved memory text (hash-based local embeddings).
+- Context assembly for LLM use (anchor snapshot + relevant memories).
+- Connected app visibility and permission management (enable/disable + per-bucket/action controls).
+- OAuth 2.0 Authorization Code flow with PKCE (S256).
+- MCP tooling with two-layer access enforcement:
+  - OAuth scopes (read/write)
+  - Cedar permissions (ListBucket/GetObject/PutObject/DeleteObject per bucket)
+
+4) Default Memory Buckets
+Seeded for a new learner if no buckets exist:
+- profile
+- goals
+- progress
+- performance
+- knowledge_gaps
+- mastery
+- preferences
+- schedule
+
+Notes:
+- New buckets can also be created from the API/UI.
+- Unknown/custom buckets are supported and shown with fallback labels/styling in the UI.
+
+5) Runtime Architecture
+Browser UI
+  -> backend/server.py (ThreadingHTTPServer + SimpleHTTPRequestHandler)
+     -> /api/wallet/* routes call PMWWalletService
+        -> PMWPostgresStore (PostgreSQL via psql)
+        -> CedarAuthorizer (policy checks)
+        -> IntegrationGrantStore (JSON grant records)
+     -> static file serving from frontend/
+
+MCP clients
+  -> backend/mcp_server.py (FastMCP SSE app)
+     -> Bearer token validation via OAuthStore
+     -> token-scoped Cedar authorizer built per request
+     -> PMWWalletService operations through MCP tools
+
+6) Storage Design
+PostgreSQL tables:
+- pmw_buckets
+  - learner_id, bucket_slug, display_name, description, description_embedding, timestamps
+- pmw_memories
+  - learner_id, bucket_slug, memory_key, title, content_text, tags, attributes, content_embedding,
+    embedding_model, source, summary, word_count, char_count, timestamps
+
+Persistence characteristics:
+- Schema auto-created at runtime (`ensure_schema()`).
+- Default buckets auto-seeded for new learners.
+- Embeddings are deterministic 48-dim hash vectors (`pmw-hash-v2`).
+- Semantic ranking is computed in Python with cosine similarity after loading candidate rows.
+
+Non-Postgres persistence:
+- OAuth access tokens: JSON file (`PMW_OAUTH_TOKEN_DB_PATH`, default ./oauth_tokens.json)
+- Connected app grants: JSON file (`DEMO_AUTH_GRANT_DB_PATH`, default ./demo_integration_grants.json)
+
+7) Authorization and Security Model
+UI/API wallet operations:
+- Principal: `learner`
+- Default Cedar policies grant learner CRUD on all buckets.
+
+Connected app / MCP operations:
+- OAuth token required (Bearer).
+- Scopes:
+  - mcp:memory:read
+  - mcp:memory:write
+- Additional per-bucket/action Cedar permissions are stored on grant records and embedded in tokens.
+- Tokens are persisted with 30-day TTL.
+- Auth codes are in-memory with 10-minute TTL and PKCE verification.
+
+8) REST API Surface (backend/server.py)
+OAuth / metadata:
+- GET  /.well-known/oauth-authorization-server
+- GET  /oauth/authorize (serves consent UI)
+- POST /oauth/authorize (issues auth code)
+- POST /oauth/token (issues bearer token)
+
+Health/overview:
+- GET /api/health
+- GET /api/wallet/overview
+
+Memory read:
+- GET /api/wallet/latest?bucket=&limit=
+- GET /api/wallet/buckets/{bucket}/objects?prefix=
+- GET /api/wallet/object?bucket=&key=
+
+Memory write/update/delete:
+- POST   /api/wallet/object
+- PUT    /api/wallet/object
+- DELETE /api/wallet/object?bucket=&key=
+
+Bucket management:
+- POST   /api/wallet/buckets
+- DELETE /api/wallet/buckets/{bucket} (JSON body requires confirm_text)
+
+Search/context/NL:
+- POST /api/wallet/context
+- POST /api/wallet/search
+- POST /api/wallet/nl
+
+Connected apps:
+- GET    /api/wallet/apps
+- GET    /api/wallet/apps/{app_id}
+- GET    /api/wallet/apps/{app_id}/memories?limit=&query=
+- PATCH  /api/wallet/apps/{app_id}
+- DELETE /api/wallet/apps/{app_id}
+
+9) MCP Tool Surface (backend/mcp_server.py)
+Read tools:
+- fetch_learner_context(query, limit)
+- get_learner_snapshot()
+- search_learner_memory(query, buckets, limit)
+- get_bucket_memories(bucket, limit)
+- list_memory_buckets()
+- list_connected_apps()
+
+Write tools:
+- save_learner_memory(bucket, text, title, tags)
+- update_learner_memory(bucket, key, text, title, tags)
+- bulk_save_memories(entries)
+- delete_learner_memory(bucket, key)
+
+10) Frontend Product Experience
+Main SPA views:
+- All Memory: global feed, bucket filter, semantic search, JSON export.
+- Bucket Detail: per-bucket timeline + bucket search + export.
+- Connected App Detail: app status, app memory list, editable Cedar permissions, save changes.
+
+Additional UI behavior:
+- Modal flow for creating new buckets.
+- Relative date formatting and loading skeletons.
+- Client-side JSON export of current table contents.
+
+11) Configuration
+Primary environment variables:
+- LEARNER_ID (default: asu_demo_user_001)
+- PMW_OWNER_USER_ID (default: demo.learner)
+- PMW_POSTGRES_DSN (default: postgresql://localhost:5432/postgres)
+- DEMO_AUTH_GRANT_DB_PATH (default: ./demo_integration_grants.json)
+- PMW_OAUTH_TOKEN_DB_PATH (default: ./oauth_tokens.json)
+
+Operational requirement:
+- `psql` CLI must be installed and available on PATH (or injected via PMWPostgresStore constructor).
+
+12) Runbook (Current Entry Points)
+Install:
+- pip install -e .
+
+Run wallet UI/API:
+- python -m backend --host 127.0.0.1 --port 8090
+
+Run MCP server:
+- python -m backend.mcp_server --host 127.0.0.1 --port 8091
+- or script entrypoint: pmw-mcp
+
+13) Testing
+- Test module: tests/test_mcp_tools.py
+- Covers:
+  - OAuth code/token flow and PKCE checks
+  - Scope + Cedar authorization enforcement
+  - MCP tool behavior (DB-dependent tests auto-skip when DB unavailable)
+
+14) Current Implementation Notes
+- Search uses in-app hash embeddings, not external embedding APIs.
+- No ORM is used; database access is through generated SQL executed by psql subprocesses.
+- The server process combines static frontend serving and JSON API handling.
+- Connected app grants and OAuth tokens are file-based and suitable for local/demo workflows.

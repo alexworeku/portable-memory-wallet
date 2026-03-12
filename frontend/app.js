@@ -11,6 +11,9 @@ const state = {
   // Pending cedar permission edits: { [memory_type]: { [action]: bool } }
   pendingPermissions: {},
   pendingEnabled: null,
+  // Memory modal
+  memoryEdit: null,   // null = add mode, object = edit mode (contains key, memory_type, plain_text, title)
+  deleteTarget: null, // { key, memory_type } pending deletion
 };
 
 /* ── DOM refs ───────────────────────────────────────────────────── */
@@ -29,9 +32,12 @@ const searchInput        = $("searchInput");
 const searchClearBtn     = $("searchClearBtn");
 const bucketFilter       = $("bucketFilter");
 const exportBtn          = $("exportBtn");
+const exportModal        = $("exportModal");
+const exportBucketList   = $("exportBucketList");
+const exportFilename     = $("exportFilename");
+const exportFmtExt       = $("exportFmtExt");
 const bucketSearchInput  = $("bucketSearchInput");
 const bucketSearchClear  = $("bucketSearchClearBtn");
-const bucketExportBtn    = $("bucketExportBtn");
 const breadcrumbBack     = $("breadcrumbBack");
 const bucketBreadcrumb   = $("bucketBreadcrumbName");
 const bucketDetailIcon   = $("bucketDetailIcon");
@@ -51,6 +57,10 @@ const appMemoriesBody    = $("appMemoriesBody");
 const appMemorySearch    = $("appMemorySearch");
 const appMemorySearchClear = $("appMemorySearchClear");
 const cedarPermissions   = $("cedarPermissions");
+const accessLogBody      = $("accessLogBody");
+const canvasSyncSection  = $("canvasSyncSection");
+const canvasSyncBtn      = $("canvasSyncBtn");
+const canvasSyncMeta     = $("canvasSyncMeta");
 const newBucketBtn       = $("newBucketBtn");
 const newBucketModal     = $("newBucketModal");
 const closeModalBtn      = $("closeModalBtn");
@@ -59,6 +69,16 @@ const createBucketBtn    = $("createBucketBtn");
 const newBucketName      = $("newBucketName");
 const newBucketSlug      = $("newBucketSlug");
 const newBucketDescEl    = $("newBucketDesc");
+// Memory add/edit modal
+const memoryModal        = $("memoryModal");
+const memoryModalTitle   = $("memoryModalTitle");
+const memoryModalBucket  = $("memoryModalBucket");
+const memoryModalText    = $("memoryModalText");
+const memoryModalTitleField = $("memoryModalTitleField");
+const memoryModalError   = $("memoryModalError");
+// Delete confirm modal
+const deleteConfirmModal   = $("deleteConfirmModal");
+const deleteConfirmPreview = $("deleteConfirmPreview");
 
 /* ── Boot ───────────────────────────────────────────────────────── */
 async function boot() {
@@ -74,14 +94,22 @@ function bindEvents() {
   searchInput.addEventListener("keydown", (e) => e.key === "Enter" && runAllSearch());
   searchClearBtn.addEventListener("click", () => { searchInput.value = ""; state.searchQuery = ""; syncClear(searchInput, searchClearBtn); loadAll(); });
   bucketFilter.addEventListener("change", () => { searchInput.value = ""; syncClear(searchInput, searchClearBtn); loadAll(); });
-  exportBtn.addEventListener("click", () => exportJSON(state.allItems, "memory"));
+  exportBtn.addEventListener("click", () => openExportModal("all"));
+  $("exportModalClose").addEventListener("click", closeExportModal);
+  $("exportModalCancel").addEventListener("click", closeExportModal);
+  $("exportModalDo").addEventListener("click", runExport);
+  exportModal.addEventListener("click", (e) => { if (e.target === exportModal) closeExportModal(); });
+  document.querySelectorAll('input[name="exportFmt"]').forEach(r =>
+    r.addEventListener("change", () => { exportFmtExt.textContent = "." + r.value; })
+  );
 
   // Bucket detail
   breadcrumbBack.addEventListener("click", () => switchView("all"));
+  $("bucketExportBtn").addEventListener("click", () => openExportModal("bucket"));
   bucketSearchInput.addEventListener("input", () => { syncClear(bucketSearchInput, bucketSearchClear); debounce("bucket", runBucketSearch); });
   bucketSearchInput.addEventListener("keydown", (e) => e.key === "Enter" && runBucketSearch());
   bucketSearchClear.addEventListener("click", () => { bucketSearchInput.value = ""; syncClear(bucketSearchInput, bucketSearchClear); renderBucketTable(state.bucketItems); });
-  bucketExportBtn.addEventListener("click", () => exportJSON(state.bucketItems, state.selectedBucket?.memory_type || "bucket"));
+  // bucket export handled via dropdown below
 
   // App detail
   appBreadcrumbBack.addEventListener("click", () => switchView("all"));
@@ -91,13 +119,52 @@ function bindEvents() {
   appMemorySearch.addEventListener("keydown", (e) => e.key === "Enter" && runAppMemorySearch());
   appMemorySearchClear.addEventListener("click", () => { appMemorySearch.value = ""; syncClear(appMemorySearch, appMemorySearchClear); renderAppMemoryTable(state.appItems); });
 
+  // Add Memory buttons
+  $("addMemoryAllBtn").addEventListener("click", () => openMemoryModal(null, null));
+  $("addMemoryBucketBtn").addEventListener("click", () => openMemoryModal(null, state.selectedBucket?.memory_type || null));
+  $("addMemoryAppBtn").addEventListener("click", () => openMemoryModal(null, null));
+
+  // Memory modal
+  $("memoryModalClose").addEventListener("click", closeMemoryModal);
+  $("memoryModalCancel").addEventListener("click", closeMemoryModal);
+  $("memoryModalSave").addEventListener("click", saveMemory);
+  memoryModal.addEventListener("click", (e) => { if (e.target === memoryModal) closeMemoryModal(); });
+
+  // Delete confirm modal
+  $("deleteConfirmClose").addEventListener("click", closeDeleteConfirm);
+  $("deleteConfirmCancel").addEventListener("click", closeDeleteConfirm);
+  $("deleteConfirmDo").addEventListener("click", doDeleteMemory);
+  deleteConfirmModal.addEventListener("click", (e) => { if (e.target === deleteConfirmModal) closeDeleteConfirm(); });
+
+  // Canvas sync
+  canvasSyncBtn.addEventListener("click", syncCanvas);
+
+  // Access Log collapsible
+  $("accessLogToggleBtn").addEventListener("click", () => {
+    const btn = $("accessLogToggleBtn");
+    const body = $("accessLogCollapsible");
+    const expanded = btn.getAttribute("aria-expanded") === "true";
+    btn.setAttribute("aria-expanded", String(!expanded));
+    body.classList.toggle("hidden", expanded);
+    if (!expanded && state.selectedApp) loadAppAccessLog(state.selectedApp.app_id);
+  });
+
+  // Bucket Access collapsible
+  $("cedarToggleBtn").addEventListener("click", () => {
+    const btn = $("cedarToggleBtn");
+    const body = $("cedarCollapsible");
+    const expanded = btn.getAttribute("aria-expanded") === "true";
+    btn.setAttribute("aria-expanded", String(!expanded));
+    body.classList.toggle("hidden", expanded);
+  });
+
   // Modal
   newBucketBtn.addEventListener("click", openModal);
   closeModalBtn.addEventListener("click", closeModal);
   cancelModalBtn.addEventListener("click", closeModal);
   createBucketBtn.addEventListener("click", createBucket);
   newBucketModal.addEventListener("click", (e) => { if (e.target === newBucketModal) closeModal(); });
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeModal(); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeModal(); closeExportModal(); closeMemoryModal(); closeDeleteConfirm(); } });
 }
 
 /* ── Debounce helper ────────────────────────────────────────────── */
@@ -181,7 +248,7 @@ async function runAllSearch() {
 function renderAllTable(items) {
   allMemoryBody.innerHTML = "";
   allMemoryCount.textContent = items.length;
-  if (!items.length) { allMemoryBody.appendChild(emptyRow(4)); return; }
+  if (!items.length) { allMemoryBody.appendChild(emptyRow(5)); return; }
 
   for (const item of items) {
     const slug = item.memory_type || item.bucket || "";
@@ -190,7 +257,9 @@ function renderAllTable(items) {
       <td class="col-text"><span class="cell-text">${esc(trunc(item.plain_text || item.short_summary || "", 200))}</span></td>
       <td class="col-bucket">${bucketTag(slug)}</td>
       <td class="col-by">${updatedBy(item.changed_by)}</td>
-      <td class="col-date"><span class="cell-date">${relDate(item.updated_at)}</span></td>`;
+      <td class="col-date"><span class="cell-date">${relDate(item.updated_at)}</span></td>
+      <td class="col-actions">${rowActions()}</td>`;
+    wireRowActions(row, item);
     allMemoryBody.appendChild(row);
   }
 }
@@ -229,14 +298,16 @@ async function runBucketSearch() {
 
 function renderBucketTable(items) {
   bucketMemoryBody.innerHTML = "";
-  if (!items.length) { bucketMemoryBody.appendChild(emptyRow(3)); return; }
+  if (!items.length) { bucketMemoryBody.appendChild(emptyRow(4)); return; }
 
   for (const item of items) {
     const row = document.createElement("tr");
     row.innerHTML = `
       <td class="col-text"><span class="cell-text">${esc(trunc(item.plain_text || item.short_summary || "", 240))}</span></td>
       <td class="col-by">${updatedBy(item.changed_by)}</td>
-      <td class="col-date"><span class="cell-date">${relDate(item.updated_at)}</span></td>`;
+      <td class="col-date"><span class="cell-date">${relDate(item.updated_at)}</span></td>
+      <td class="col-actions">${rowActions()}</td>`;
+    wireRowActions(row, item);
     bucketMemoryBody.appendChild(row);
   }
 }
@@ -280,7 +351,26 @@ async function loadApp(appData) {
   state.appItems = memPayload.items || [];
   renderAppMemoryTable(state.appItems);
 
-  // Cedar permissions
+  // Canvas sync section
+  const isCanvas = app.app_id === "canvas-lms";
+  canvasSyncSection.classList.toggle("hidden", !isCanvas);
+  if (isCanvas) {
+    const lastSync = app.last_memory_access_at;
+    canvasSyncMeta.textContent = lastSync
+      ? `Last synced ${relDate(lastSync)}`
+      : "Never synced";
+  }
+
+  // Access log — reset to collapsed state
+  $("accessLogToggleBtn").setAttribute("aria-expanded", "false");
+  $("accessLogCollapsible").classList.add("hidden");
+  accessLogBody.innerHTML = "";
+
+  // Cedar permissions — reset to collapsed state
+  const cedarToggleBtn = $("cedarToggleBtn");
+  const cedarCollapsible = $("cedarCollapsible");
+  cedarToggleBtn.setAttribute("aria-expanded", "false");
+  cedarCollapsible.classList.add("hidden");
   renderCedarPermissions(app);
 }
 
@@ -297,7 +387,7 @@ async function runAppMemorySearch() {
 
 function renderAppMemoryTable(items) {
   appMemoriesBody.innerHTML = "";
-  if (!items.length) { appMemoriesBody.appendChild(emptyRow(3)); return; }
+  if (!items.length) { appMemoriesBody.appendChild(emptyRow(4)); return; }
 
   for (const item of items) {
     const slug = item.memory_type || item.bucket || "";
@@ -305,8 +395,158 @@ function renderAppMemoryTable(items) {
     row.innerHTML = `
       <td class="col-text"><span class="cell-text">${esc(trunc(item.plain_text || item.short_summary || "", 220))}</span></td>
       <td class="col-bucket">${bucketTag(slug)}</td>
-      <td class="col-date"><span class="cell-date">${relDate(item.updated_at)}</span></td>`;
+      <td class="col-date"><span class="cell-date">${relDate(item.updated_at)}</span></td>
+      <td class="col-actions">${rowActions()}</td>`;
+    wireRowActions(row, item);
     appMemoriesBody.appendChild(row);
+  }
+}
+
+/* ── Row action helpers ─────────────────────────────────────────── */
+function rowActions() {
+  return `<div class="row-actions">
+    <button class="btn-row btn-row-edit" title="Edit memory" type="button" aria-label="Edit">
+      <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
+        <path d="M9.5 2.5l2 2L4 12H2v-2L9.5 2.5z" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+    </button>
+    <button class="btn-row btn-row-delete" title="Forget memory" type="button" aria-label="Forget">
+      <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
+        <path d="M2 3.5h10M5.5 3.5V2h3v1.5M5.5 6v4.5M8.5 6v4.5M3 3.5l.5 8a1 1 0 001 .9h5a1 1 0 001-.9l.5-8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+    </button>
+  </div>`;
+}
+
+function wireRowActions(row, item) {
+  row.querySelector(".btn-row-edit").addEventListener("click", (e) => {
+    e.stopPropagation();
+    openMemoryModal(item, null);
+  });
+  row.querySelector(".btn-row-delete").addEventListener("click", (e) => {
+    e.stopPropagation();
+    openDeleteConfirm(item);
+  });
+}
+
+/* ── Memory add / edit modal ────────────────────────────────────── */
+function openMemoryModal(item, defaultBucket) {
+  // item = existing item for edit mode, null for add mode
+  state.memoryEdit = item || null;
+
+  // Populate bucket dropdown from known buckets
+  memoryModalBucket.innerHTML = "";
+  for (const b of state.buckets) {
+    const opt = document.createElement("option");
+    opt.value = b.memory_type;
+    opt.textContent = b.name || b.memory_type;
+    memoryModalBucket.appendChild(opt);
+  }
+
+  if (item) {
+    memoryModalTitle.textContent = "Edit Memory";
+    $("memoryModalSave").textContent = "Save Changes";
+    memoryModalBucket.value = item.memory_type || item.bucket || "";
+    memoryModalText.value = item.plain_text || "";
+    memoryModalTitleField.value = item.title || "";
+    // Don't allow changing bucket on edit (key is bucket-scoped)
+    memoryModalBucket.disabled = true;
+  } else {
+    memoryModalTitle.textContent = "Add Memory";
+    $("memoryModalSave").textContent = "Save Memory";
+    memoryModalText.value = "";
+    memoryModalTitleField.value = "";
+    memoryModalBucket.disabled = false;
+    if (defaultBucket) memoryModalBucket.value = defaultBucket;
+  }
+
+  memoryModalError.textContent = "";
+  memoryModalError.classList.add("hidden");
+  memoryModal.classList.remove("hidden");
+  memoryModalText.focus();
+}
+
+function closeMemoryModal() {
+  memoryModal.classList.add("hidden");
+  state.memoryEdit = null;
+}
+
+async function saveMemory() {
+  const text = memoryModalText.value.trim();
+  if (!text) {
+    memoryModalError.textContent = "Content is required.";
+    memoryModalError.classList.remove("hidden");
+    memoryModalText.focus();
+    return;
+  }
+  const bucket = memoryModalBucket.value;
+  const title  = memoryModalTitleField.value.trim() || undefined;
+  const key    = state.memoryEdit?.key || undefined;
+
+  const saveBtn = $("memoryModalSave");
+  saveBtn.disabled = true;
+  saveBtn.textContent = "Saving…";
+  memoryModalError.classList.add("hidden");
+
+  try {
+    const method = key ? "PUT" : "POST";
+    await api("/api/wallet/object", {
+      method,
+      body: JSON.stringify({ bucket, text, key, title }),
+    });
+    closeMemoryModal();
+    await refreshCurrentView();
+  } catch (err) {
+    memoryModalError.textContent = err instanceof Error ? err.message : String(err);
+    memoryModalError.classList.remove("hidden");
+  } finally {
+    saveBtn.disabled = false;
+    saveBtn.textContent = state.memoryEdit ? "Save Changes" : "Save Memory";
+  }
+}
+
+/* ── Delete confirm modal ───────────────────────────────────────── */
+function openDeleteConfirm(item) {
+  state.deleteTarget = item;
+  deleteConfirmPreview.textContent = trunc(item.plain_text || item.short_summary || "This memory record", 160);
+  deleteConfirmModal.classList.remove("hidden");
+}
+
+function closeDeleteConfirm() {
+  deleteConfirmModal.classList.add("hidden");
+  state.deleteTarget = null;
+}
+
+async function doDeleteMemory() {
+  const item = state.deleteTarget;
+  if (!item) return;
+  const bucket = item.memory_type || item.bucket;
+  const key    = item.key;
+  if (!bucket || !key) { closeDeleteConfirm(); return; }
+
+  const doBtn = $("deleteConfirmDo");
+  doBtn.disabled = true;
+  doBtn.textContent = "Forgetting…";
+
+  try {
+    await api(`/api/wallet/object?bucket=${enc(bucket)}&key=${enc(key)}`, { method: "DELETE" });
+    closeDeleteConfirm();
+    await refreshCurrentView();
+  } catch (err) {
+    alert(`Could not delete: ${err instanceof Error ? err.message : String(err)}`);
+  } finally {
+    doBtn.disabled = false;
+    doBtn.textContent = "Forget";
+  }
+}
+
+async function refreshCurrentView() {
+  if (state.view === "all") {
+    await loadAll();
+  } else if (state.view === "bucket" && state.selectedBucket) {
+    await loadBucket(state.selectedBucket);
+  } else if (state.view === "app" && state.selectedApp) {
+    await loadApp(state.selectedApp);
   }
 }
 
@@ -446,6 +686,43 @@ async function saveAppChanges() {
   }
 }
 
+/* ── Canvas sync ────────────────────────────────────────────────── */
+async function syncCanvas() {
+  canvasSyncBtn.disabled = true;
+  const icon = $("canvasSyncIcon");
+  icon.style.animation = "spin 1s linear infinite";
+  canvasSyncMeta.textContent = "Syncing…";
+
+  try {
+    const result = await api("/api/integrations/canvas/sync", { method: "POST", body: JSON.stringify({}) });
+    const sync = result.sync || {};
+    const saved   = sync.saved   ?? 0;
+    const skipped = sync.skipped ?? 0;
+    const errors  = sync.errors  ?? 0;
+    canvasSyncMeta.textContent = `Synced just now · ${saved} saved, ${skipped} skipped${errors ? `, ${errors} errors` : ""}`;
+
+    // Reload app memories to show new data
+    const app = state.selectedApp;
+    if (app) {
+      skeleton(appMemoriesBody, 3, false);
+      const memPayload = await api(`/api/wallet/apps/${enc(app.app_id)}/memories?limit=40`);
+      state.appItems = memPayload.items || [];
+      renderAppMemoryTable(state.appItems);
+    }
+    // Refresh sidebar counts and bucket nav
+    const [overview] = await Promise.all([api("/api/wallet/overview")]);
+    state.buckets = Array.isArray(overview.buckets) ? overview.buckets : [];
+    navAllCount.textContent = overview.total_objects ?? "";
+    renderBucketNav();
+    renderBucketFilterOptions();
+  } catch (err) {
+    canvasSyncMeta.textContent = `Sync failed: ${err instanceof Error ? err.message : String(err)}`;
+  } finally {
+    icon.style.animation = "";
+    canvasSyncBtn.disabled = false;
+  }
+}
+
 /* ── Sidebar renders ────────────────────────────────────────────── */
 function renderBucketNav() {
   bucketNav.innerHTML = "";
@@ -532,6 +809,155 @@ async function createBucket() {
   }
 }
 
+/* ── Export modal ────────────────────────────────────────────────── */
+let _exportScope = "all";  // "all" | "bucket"
+
+function openExportModal(scope) {
+  _exportScope = scope;
+  exportModal.classList.remove("hidden");
+
+  // Reset format to JSON
+  document.querySelector('input[name="exportFmt"][value="json"]').checked = true;
+  exportFmtExt.textContent = ".json";
+
+  // Default filename
+  const defaultName = scope === "bucket"
+    ? (state.selectedBucket?.memory_type || "bucket")
+    : "memory-export";
+  exportFilename.value = defaultName;
+
+  // Build bucket checkboxes
+  exportBucketList.innerHTML = "";
+  const bucketSection = $("exportBucketSection");
+
+  if (scope === "bucket") {
+    // Bucket view: only this bucket, no selection needed
+    bucketSection.style.display = "none";
+  } else {
+    bucketSection.style.display = "";
+
+    // "All buckets" master chip
+    const allChip = _bucketChip("All buckets", null);
+    allChip.addEventListener("click", () => {
+      const nowChecked = !allChip.classList.contains("checked");
+      allChip.classList.toggle("checked", nowChecked);
+      exportBucketList.querySelectorAll(".export-bucket-chip[data-bucket]").forEach(c =>
+        c.classList.toggle("checked", nowChecked)
+      );
+    });
+    exportBucketList.appendChild(allChip);
+
+    for (const b of state.buckets) {
+      const chip = _bucketChip(b.name || b.memory_type, b.memory_type);
+      chip.addEventListener("click", () => {
+        chip.classList.toggle("checked");
+        const total   = exportBucketList.querySelectorAll(".export-bucket-chip[data-bucket]").length;
+        const checked = exportBucketList.querySelectorAll(".export-bucket-chip[data-bucket].checked").length;
+        allChip.classList.toggle("checked", checked === total);
+      });
+      exportBucketList.appendChild(chip);
+    }
+
+    // Start with everything checked
+    allChip.classList.add("checked");
+    exportBucketList.querySelectorAll(".export-bucket-chip[data-bucket]").forEach(c => c.classList.add("checked"));
+  }
+
+  setTimeout(() => exportFilename.focus(), 50);
+}
+
+function _bucketChip(label, bucketSlug) {
+  const chip = document.createElement("div");
+  chip.className = "export-bucket-chip";
+  if (bucketSlug) chip.dataset.bucket = bucketSlug;
+  const color = bucketSlug ? (BUCKET_COLORS[bucketSlug] || "#9ca3af") : "#8C1D40";
+  chip.innerHTML = `<span class="export-bucket-chip-dot" style="background:${color}"></span>${esc(label)}`;
+  chip.style.cursor = "pointer";
+  return chip;
+}
+
+function closeExportModal() {
+  exportModal.classList.add("hidden");
+}
+
+function runExport() {
+  const fmt      = document.querySelector('input[name="exportFmt"]:checked')?.value || "json";
+  const filename = exportFilename.value.trim() || "memory-export";
+
+  let items;
+  if (_exportScope === "bucket") {
+    items = state.bucketItems;
+  } else {
+    // Collect selected buckets
+    const chips = [...exportBucketList.querySelectorAll(".export-bucket-chip[data-bucket]")];
+    const selected = chips.filter(c => c.classList.contains("checked")).map(c => c.dataset.bucket);
+    const allSelected = selected.length === chips.length;
+    items = allSelected
+      ? state.allItems
+      : state.allItems.filter(i => selected.includes(i.memory_type || i.bucket || ""));
+  }
+
+  closeExportModal();
+
+  let content, mime, ext;
+  if (fmt === "csv") {
+    const cols = ["plain_text", "memory_type", "changed_by", "updated_at", "entry_id"];
+    const header = cols.join(",");
+    const rows = items.map(item =>
+      cols.map(c => `"${String(item[c] ?? "").replace(/"/g, '""')}"`).join(",")
+    );
+    content = [header, ...rows].join("\n");
+    mime = "text/csv"; ext = "csv";
+  } else {
+    content = JSON.stringify(items, null, 2);
+    mime = "application/json"; ext = "json";
+  }
+
+  const safe = filename.replace(/[^a-zA-Z0-9_\-]/g, "_") || "export";
+  const blob = new Blob([content], { type: mime });
+  const url  = URL.createObjectURL(blob);
+  const a    = document.createElement("a");
+  a.href = url; a.download = `${safe}.${ext}`; a.click();
+  URL.revokeObjectURL(url);
+}
+
+/* ── Access log ─────────────────────────────────────────────────── */
+async function loadAppAccessLog(appId) {
+  accessLogBody.innerHTML = `<tr><td colspan="4"><span class="skeleton" style="width:240px"></span></td></tr>`;
+  try {
+    const payload = await api(`/api/wallet/apps/${enc(appId)}/access-log?limit=50`);
+    const entries = payload.entries || [];
+    accessLogBody.innerHTML = "";
+    if (!entries.length) {
+      accessLogBody.appendChild(emptyRow(4));
+      return;
+    }
+    for (const e of entries) {
+      const row = document.createElement("tr");
+      row.innerHTML = `
+        <td class="col-date"><span class="cell-date">${relDate(e.logged_at)}</span></td>
+        <td>${actionTag(e.action)}</td>
+        <td>${e.bucket_slug ? bucketTag(e.bucket_slug) : '<span style="color:var(--muted-2)">—</span>'}</td>
+        <td style="font-size:12.5px;color:var(--muted)">${esc(e.details || '—')}</td>`;
+      accessLogBody.appendChild(row);
+    }
+  } catch (err) {
+    accessLogBody.innerHTML = `<tr><td colspan="4" style="color:var(--muted);font-size:13px;padding:16px">Could not load access log.</td></tr>`;
+  }
+}
+
+function actionTag(action) {
+  const map = {
+    write:         { label: "Write",  cls: "action-write" },
+    read:          { label: "Read",   cls: "action-read" },
+    list_memories: { label: "List",   cls: "action-list" },
+    sync:          { label: "Sync",   cls: "action-sync" },
+    delete:        { label: "Delete", cls: "action-delete" },
+  };
+  const m = map[action] || { label: action, cls: "action-read" };
+  return `<span class="action-tag ${m.cls}">${esc(m.label)}</span>`;
+}
+
 /* ── Helpers ────────────────────────────────────────────────────── */
 async function api(path, opts = {}) {
   const res  = await fetch(path, { headers: { "Content-Type": "application/json" }, ...opts });
@@ -569,12 +995,24 @@ function emptyRow(cols) {
 }
 
 const BUCKET_COLORS = {
-  goals: "#f59e0b", progress: "#3b82f6", performance: "#10b981",
-  preferences: "#8b5cf6", constraints_context: "#ef4444", resources: "#06b6d4",
+  profile:        "#8C1D40",
+  goals:          "#d4a017",
+  progress:       "#3b82f6",
+  performance:    "#10b981",
+  knowledge_gaps: "#ef4444",
+  mastery:        "#22c55e",
+  preferences:    "#f97316",
+  schedule:       "#06b6d4",
 };
 const BUCKET_LABELS = {
-  goals: "Learning Goals", progress: "Learning Progress", performance: "Performance History",
-  preferences: "Preferences", constraints_context: "Study Context", resources: "Saved Materials",
+  profile:        "Learner Profile",
+  goals:          "Learning Goals",
+  progress:       "Learning Progress",
+  performance:    "Performance History",
+  knowledge_gaps: "Knowledge Gaps",
+  mastery:        "Mastery Levels",
+  preferences:    "Preferences",
+  schedule:       "Schedule & Deadlines",
 };
 const knownBuckets = new Set(Object.keys(BUCKET_COLORS));
 
@@ -596,15 +1034,6 @@ function syncClear(input, btn) {
   btn.classList.toggle("hidden", !input.value.trim());
 }
 
-function exportJSON(items, name) {
-  const blob = new Blob([JSON.stringify(items, null, 2)], { type: "application/json" });
-  const url  = URL.createObjectURL(blob);
-  const a    = document.createElement("a");
-  a.href     = url;
-  a.download = `${name}-${new Date().toISOString().slice(0, 10)}.json`;
-  a.click();
-  URL.revokeObjectURL(url);
-}
 
 function relDate(value) {
   if (!value) return "—";

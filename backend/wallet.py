@@ -29,6 +29,20 @@ MEMORY_TYPE_LABELS: dict[str, str] = {
 }
 
 
+def _source_prefix_for_client(client_id: str) -> str | None:
+    """Map a connected-app client_id to the source prefix stored in pmw_memories."""
+    mapping = {
+        "canvas-lms": "canvas",
+        "pmw-chat-ui": "mcp",
+        "createai": "createai",
+    }
+    # Exact match first
+    if client_id in mapping:
+        return mapping[client_id]
+    # Fallback: use the client_id itself as prefix
+    return client_id
+
+
 class PMWWalletError(RuntimeError):
     """Raised for PMW wallet validation and operation errors."""
 
@@ -164,6 +178,7 @@ class PMWWalletService:
         title: str | None = None,
         tags: list[str] | None = None,
         attributes: dict[str, Any] | None = None,
+        source: str = "manual",
     ) -> dict[str, Any]:
         bucket_slug = self._resolve_bucket(bucket)
         memory_text = text.strip()
@@ -180,7 +195,7 @@ class PMWWalletService:
             content_text=memory_text,
             tags=[item.strip() for item in (tags or []) if item.strip()],
             attributes=attributes or {},
-            source="manual",
+            source=source.strip() or "manual",
         )
         return self._record_view(row)
 
@@ -252,6 +267,41 @@ class PMWWalletService:
             "results": [self._record_view(item) | {"score": item.get("score", 0.0)} for item in results],
         }
 
+    def bulk_canvas_sync(
+        self,
+        entries: list[dict[str, Any]],
+    ) -> tuple[int, int, list[dict[str, Any]]]:
+        """
+        Bulk-load Canvas pipeline entries into the store.
+        Does a single Cedar check per bucket, then one SQL upsert per batch.
+        Returns (saved, skipped, errors).
+        """
+        # Group entries by bucket, filter by Cedar permission
+        allowed: list[dict[str, Any]] = []
+        skipped = 0
+        errors: list[dict[str, Any]] = []
+
+        buckets_checked: dict[str, bool] = {}
+        for e in entries:
+            bucket = e.get("bucket_slug", "")
+            if bucket not in buckets_checked:
+                buckets_checked[bucket] = self._is_allowed("PutObject", bucket)
+            if not buckets_checked[bucket]:
+                skipped += 1
+                continue
+            allowed.append(e)
+
+        try:
+            saved = self.relational_store.bulk_upsert_memories(
+                learner_id=self.learner_id,
+                entries=allowed,
+            )
+        except Exception as exc:
+            errors.append({"context": "bulk_upsert", "error": str(exc)})
+            saved = 0
+
+        return saved, skipped, errors
+
     def connected_apps(self) -> list[dict[str, Any]]:
         records = self.grant_store.list(user_id=self.owner_user_id)
         return [self._connected_app_view(record.to_dict()) for record in records]
@@ -269,32 +319,61 @@ class PMWWalletService:
         limit: int = 40,
         query: str | None = None,
     ) -> list[dict[str, Any]]:
-        app = self.connected_app(app_id=app_id)
-        if app is None:
+        record = self.grant_store.get(user_id=self.owner_user_id, client_id=app_id)
+        if record is None:
             raise FileNotFoundError("Connected app not found.")
-        allowed_memory_types = {
-            str(item.get("memory_type") or "")
-            for item in app.get("access") or []
-            if bool(item.get("can_view"))
-        }
-        if not allowed_memory_types:
+        # Disabled apps have no access to memories
+        if not record.enabled:
             return []
-        scan_limit = max(120, min(limit * 6, 400))
-        rows = self.list_latest_memory(limit=scan_limit)
+        # Only return memories from buckets where the app has read permission
+        allowed_buckets = {
+            mt for mt, perms in record.cedar_permissions.items()
+            if perms.get("GetObject") and perms.get("ListBucket")
+        }
+        source_prefix = _source_prefix_for_client(app_id)
+        rows = self.relational_store.list_latest_memories(
+            learner_id=self.learner_id,
+            source_prefix=source_prefix,
+            limit=max(120, min(limit * 4, 400)),
+        )
         text_query = (query or "").strip().lower()
         filtered: list[dict[str, Any]] = []
         for row in rows:
-            memory_type = str(row.get("memory_type") or "")
-            if memory_type not in allowed_memory_types:
+            if allowed_buckets and str(row.get("memory_type") or "") not in allowed_buckets:
                 continue
             if text_query:
-                hay = f"{row.get('plain_text') or ''} {row.get('short_summary') or ''}".lower()
+                hay = f"{row.get('plain_text') or ''} {row.get('title') or ''}".lower()
                 if text_query not in hay:
                     continue
-            filtered.append(row)
+            filtered.append(self._record_view(row))
             if len(filtered) >= max(1, min(limit, 200)):
                 break
         return filtered
+
+    def log_access(
+        self,
+        *,
+        app_id: str,
+        action: str,
+        bucket_slug: str = "",
+        memory_key: str = "",
+        details: str = "",
+    ) -> None:
+        self.relational_store.log_access(
+            learner_id=self.learner_id,
+            app_id=app_id,
+            action=action,
+            bucket_slug=bucket_slug,
+            memory_key=memory_key,
+            details=details,
+        )
+
+    def get_access_log(self, *, app_id: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+        return self.relational_store.get_access_log(
+            learner_id=self.learner_id,
+            app_id=app_id,
+            limit=limit,
+        )
 
     def revoke_app(self, *, app_id: str) -> bool:
         return self.grant_store.revoke_by_client(user_id=self.owner_user_id, client_id=app_id)
@@ -581,8 +660,13 @@ def _memory_type_label(memory_type: str) -> str:
 
 
 def _friendly_app_name(client_id: str) -> str:
-    if client_id in {"pmw-chat-ui", "createai-chatbot"}:
-        return "CreateAI Chatbot"
+    _KNOWN_NAMES: dict[str, str] = {
+        "pmw-chat-ui": "CreateAI Chatbot",
+        "createai-chatbot": "CreateAI Chatbot",
+        "canvas-lms": "Canvas LMS",
+    }
+    if client_id in _KNOWN_NAMES:
+        return _KNOWN_NAMES[client_id]
     cleaned = client_id.strip().replace("_", " ").replace("-", " ")
     if not cleaned:
         return "Connected App"
@@ -640,6 +724,8 @@ def _changed_by_label(source: str) -> str:
     normalized = source.strip().lower()
     if normalized in {"", "manual", "pmw_wallet", "user"}:
         return "manual"
+    if normalized.startswith("canvas"):
+        return "Canvas LMS"
     if normalized.startswith("mcp.") or normalized.startswith("mcp_"):
         return "CreateAI Chatbot"
     if normalized.startswith("createai"):

@@ -26,6 +26,22 @@ def build_wallet_service_from_env() -> tuple[PMWWalletService, dict[str, Any]]:
     if not relational_store.list_buckets(learner_id=learner_id):
         relational_store.seed_default_buckets(learner_id=learner_id)
 
+    # Seed Canvas LMS as a connected app if not already present
+    if not grant_store.get(user_id=owner_user_id, client_id="canvas-lms"):
+        grant_store.upsert(
+            user_id=owner_user_id,
+            client_id="canvas-lms",
+            scopes=["mcp:memory:read", "mcp:memory:write"],
+        )
+
+    # Seed the AI chat assistant as a connected app if not already present
+    if not grant_store.get(user_id=owner_user_id, client_id="pmw-chat-ui"):
+        grant_store.upsert(
+            user_id=owner_user_id,
+            client_id="pmw-chat-ui",
+            scopes=["mcp:memory:read", "mcp:memory:write"],
+        )
+
     wallet_service = PMWWalletService(
         learner_id=learner_id,
         owner_user_id=owner_user_id,

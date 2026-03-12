@@ -169,7 +169,17 @@ class IntegrationGrantStore:
         self.path = Path(path)
         self._lock = RLock()
         self._grants: dict[str, IntegrationGrantRecord] = {}
+        self._file_mtime: float = 0.0
         self._load()
+
+    def _reload_if_changed(self) -> None:
+        """Re-read the file if it has been modified externally since last load."""
+        try:
+            mtime = self.path.stat().st_mtime
+        except FileNotFoundError:
+            return
+        if mtime > self._file_mtime:
+            self._load()
 
     def upsert(self, *, user_id: str, client_id: str, scopes: list[str]) -> IntegrationGrantRecord:
         from secrets import token_urlsafe
@@ -199,10 +209,12 @@ class IntegrationGrantStore:
 
     def get(self, *, user_id: str, client_id: str) -> IntegrationGrantRecord | None:
         with self._lock:
+            self._reload_if_changed()
             return self._grants.get(self._key(user_id, client_id))
 
     def list(self, *, user_id: str | None = None) -> list[IntegrationGrantRecord]:
         with self._lock:
+            self._reload_if_changed()
             values = list(self._grants.values())
         if user_id is None:
             return sorted(values, key=lambda r: (r.user_id, r.client_id))
@@ -274,6 +286,7 @@ class IntegrationGrantStore:
         if not self.path.exists():
             return
         try:
+            self._file_mtime = self.path.stat().st_mtime
             raw = json.loads(self.path.read_text(encoding="utf-8"))
         except Exception:
             return

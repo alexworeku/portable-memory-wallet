@@ -1,0 +1,151 @@
+"""
+Canvas LMS REST API client.
+
+Handles authentication, pagination (Link header), and per-endpoint fetching.
+Designed as a thin data layer — returns raw Canvas dicts with no transformation.
+"""
+from __future__ import annotations
+
+import json
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Any
+
+
+class CanvasError(RuntimeError):
+    """Raised on Canvas API errors."""
+
+
+class CanvasAdapter:
+    """
+    Canvas LMS API client with automatic pagination.
+
+    Usage:
+        adapter = CanvasAdapter(
+            base_url="https://asu-dev.instructure.com",
+            token="12747~...",
+        )
+        courses = adapter.get_courses()
+    """
+
+    def __init__(self, base_url: str, token: str, per_page: int = 50) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.token = token
+        self.per_page = per_page
+
+    # ------------------------------------------------------------------
+    # HTTP primitives
+    # ------------------------------------------------------------------
+
+    def _request(self, url: str) -> tuple[Any, str]:
+        req = urllib.request.Request(
+            url,
+            headers={
+                "Authorization": f"Bearer {self.token}",
+                "Accept": "application/json",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+                link = resp.headers.get("Link") or ""
+                return body, link
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")
+            raise CanvasError(f"Canvas API {exc.code} on {url}: {detail}") from exc
+        except urllib.error.URLError as exc:
+            raise CanvasError(f"Canvas connection error: {exc.reason}") from exc
+
+    def _get(self, path: str, params: dict[str, Any] | None = None) -> list[dict]:
+        """GET all pages for a list endpoint."""
+        p: dict[str, Any] = {"per_page": self.per_page}
+        if params:
+            p.update(params)
+        url = f"{self.base_url}/api/v1{path}?{urllib.parse.urlencode(p, doseq=True)}"
+        results: list[dict] = []
+        while url:
+            data, link_header = self._request(url)
+            if isinstance(data, list):
+                results.extend(data)
+            elif isinstance(data, dict):
+                return [data]
+            else:
+                break
+            url = _parse_next_link(link_header)
+        return results
+
+    def _get_one(self, path: str, params: dict[str, Any] | None = None) -> dict:
+        """GET a single-object endpoint."""
+        p: dict[str, Any] = {}
+        if params:
+            p.update(params)
+        qs = f"?{urllib.parse.urlencode(p, doseq=True)}" if p else ""
+        url = f"{self.base_url}/api/v1{path}{qs}"
+        data, _ = self._request(url)
+        return data if isinstance(data, dict) else {}
+
+    # ------------------------------------------------------------------
+    # Canvas endpoints
+    # ------------------------------------------------------------------
+
+    def get_courses(self) -> list[dict]:
+        """Active enrolled courses for the token's user."""
+        return self._get("/courses", {
+            "enrollment_state": "active",
+            "include[]": ["term", "total_scores", "current_grading_period_scores"],
+        })
+
+    def get_enrollments(self, course_id: str | int) -> list[dict]:
+        """The authenticated user's own enrollment in a course."""
+        return self._get(f"/courses/{course_id}/enrollments", {
+            "type[]": "StudentEnrollment",
+            "user_id": "self",
+        })
+
+    def get_sections(self, course_id: str | int) -> list[dict]:
+        return self._get(f"/courses/{course_id}/sections")
+
+    def get_modules(self, course_id: str | int) -> list[dict]:
+        """Modules with their items and completion status."""
+        return self._get(f"/courses/{course_id}/modules", {
+            "include[]": ["items", "content_details"],
+        })
+
+    def get_assignments(self, course_id: str | int) -> list[dict]:
+        """Assignments including the current user's submission."""
+        return self._get(f"/courses/{course_id}/assignments", {
+            "include[]": ["submission", "score_statistics"],
+            "order_by": "due_at",
+        })
+
+    def get_quizzes(self, course_id: str | int) -> list[dict]:
+        return self._get(f"/courses/{course_id}/quizzes")
+
+    def get_announcements(self, course_id: str | int) -> list[dict]:
+        return self._get("/announcements", {
+            "context_codes[]": f"course_{course_id}",
+            "active_only": "true",
+        })
+
+    def get_pages(self, course_id: str | int) -> list[dict]:
+        return self._get(f"/courses/{course_id}/pages", {
+            "sort": "updated_at",
+            "order": "desc",
+        })
+
+    def get_files(self, course_id: str | int) -> list[dict]:
+        return self._get(f"/courses/{course_id}/files")
+
+
+def _parse_next_link(link_header: str) -> str | None:
+    """Parse Canvas pagination Link header and return the 'next' URL if present."""
+    if not link_header:
+        return None
+    for part in link_header.split(","):
+        part = part.strip()
+        if 'rel="next"' in part:
+            url_part = part.split(";")[0].strip()
+            if url_part.startswith("<") and url_part.endswith(">"):
+                return url_part[1:-1]
+    return None
