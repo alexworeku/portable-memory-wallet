@@ -126,6 +126,19 @@
 
         <div class="sidebar-divider"></div>
 
+        <!-- Memory Health -->
+        <div class="sidebar-section">
+          <button id="navHealth" class="nav-item" type="button">
+            <svg class="nav-icon" width="15" height="15" viewBox="0 0 15 15" fill="none">
+              <path d="M1 7.5h2.5l2-4.5 2.5 9 2-4.5H13.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <span>Memory Health</span>
+            <span id="navHealthAlert" class="nav-badge nav-badge-warn hidden"></span>
+          </button>
+        </div>
+
+        <div class="sidebar-divider"></div>
+
         <!-- Connected Apps -->
         <div class="sidebar-section">
           <div class="sidebar-label">Connected Apps</div>
@@ -275,11 +288,31 @@
             </button>
           </div>
 
+          <!-- Memory Health Panel -->
+          <div id="memoryHealthPanel" class="memory-health-panel hidden">
+            <div class="health-header">
+              <div class="health-title-row">
+                <svg width="15" height="15" viewBox="0 0 15 15" fill="none" aria-hidden="true">
+                  <path d="M7.5 1.5C4.19 1.5 1.5 4.19 1.5 7.5S4.19 13.5 7.5 13.5 13.5 10.81 13.5 7.5 10.81 1.5 7.5 1.5zM7.5 11V7m0-2h.01" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>
+                </svg>
+                <span class="health-title">Memory Health</span>
+                <span id="healthScoreBadge" class="health-score-badge"></span>
+              </div>
+              <button id="healthPanelClose" class="btn-ghost btn-xs" type="button">Dismiss</button>
+            </div>
+            <div class="health-stats" id="healthStats"></div>
+            <div id="atRiskSection" class="at-risk-section hidden">
+              <div class="at-risk-title">⚠ Fading Memories — reinforce before they're forgotten</div>
+              <div id="atRiskList" class="at-risk-list"></div>
+            </div>
+          </div>
+
           <div class="table-wrap">
             <table>
               <thead>
                 <tr>
                   <th class="col-text">Memory</th>
+                  <th class="col-strength">Strength</th>
                   <th class="col-bucket">Bucket</th>
                   <th class="col-by">Updated by</th>
                   <th class="col-date">Last updated</th>
@@ -411,6 +444,7 @@
               <thead>
                 <tr>
                   <th class="col-text">Memory</th>
+                  <th class="col-strength">Strength</th>
                   <th class="col-by">Updated by</th>
                   <th class="col-date">Last updated</th>
                   <th class="col-actions"></th>
@@ -418,6 +452,95 @@
               </thead>
               <tbody id="bucketMemoryBody"></tbody>
             </table>
+          </div>
+        </div>
+
+        <!-- ── Memory Health View ─────────────────────────── -->
+        <div id="viewHealth" class="view hidden">
+          <div class="page-header">
+            <div class="page-title-row">
+              <h1 class="page-title">Memory Health</h1>
+              <span id="healthOverallScore" class="count-badge"></span>
+            </div>
+            <p class="page-subtitle">
+              How well-consolidated your memories are, based on recall frequency and the Ebbinghaus forgetting curve.
+            </p>
+          </div>
+
+          <!-- Overall health ring + stats -->
+          <div class="health-overview-card" id="healthOverviewCard">
+            <div class="health-ring-wrap">
+              <svg class="health-ring" viewBox="0 0 80 80" width="80" height="80">
+                <circle cx="40" cy="40" r="32" fill="none" stroke="var(--border)" stroke-width="8"/>
+                <circle id="healthRingArc" cx="40" cy="40" r="32" fill="none" stroke="var(--green)" stroke-width="8"
+                  stroke-linecap="round" stroke-dasharray="201" stroke-dashoffset="201"
+                  transform="rotate(-90 40 40)"/>
+              </svg>
+              <div class="health-ring-label" id="healthRingLabel">—</div>
+            </div>
+            <div class="health-overview-stats" id="healthOverviewStats">
+              <div class="health-stat"><span class="hs-dot hs-strong"></span><span class="hs-label">Strong</span><span id="hsStat-strong" class="hs-count">0</span></div>
+              <div class="health-stat"><span class="hs-dot hs-moderate"></span><span class="hs-label">Moderate</span><span id="hsStat-moderate" class="hs-count">0</span></div>
+              <div class="health-stat"><span class="hs-dot hs-fading"></span><span class="hs-label">Fading</span><span id="hsStat-fading" class="hs-count">0</span></div>
+              <div class="health-stat"><span class="hs-dot hs-weak"></span><span class="hs-label">Weak</span><span id="hsStat-weak" class="hs-count">0</span></div>
+              <div class="health-stat"><span class="hs-dot hs-dormant"></span><span class="hs-label">Dormant</span><span id="hsStat-dormant" class="hs-count">0</span></div>
+            </div>
+          </div>
+
+          <!-- Per-bucket health bars -->
+          <div class="section-block" id="healthBucketBreakdown">
+            <div class="section-header">
+              <div><h2 class="section-title">By Bucket</h2></div>
+            </div>
+            <div id="healthBucketBars" class="bucket-health-bars"></div>
+          </div>
+
+          <!-- At-risk memories -->
+          <div class="section-block" id="atRiskBlock">
+            <div class="section-header">
+              <div>
+                <h2 class="section-title">Needs Review <span id="atRiskCount" class="count-badge"></span></h2>
+                <p class="section-sub">These memories are fading — recalling them now will slow further decay</p>
+              </div>
+              <button id="refreshHealthBtn" class="btn-ghost" type="button">Refresh</button>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th class="col-text">Memory</th>
+                    <th class="col-strength">Strength</th>
+                    <th class="col-bucket">Bucket</th>
+                    <th class="col-date">Last recalled</th>
+                    <th class="col-actions"></th>
+                  </tr>
+                </thead>
+                <tbody id="atRiskBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Dormant memories -->
+          <div class="section-block" id="dormantBlock">
+            <div class="section-header">
+              <div>
+                <h2 class="section-title">Dormant <span id="dormantCount" class="count-badge"></span></h2>
+                <p class="section-sub">Effectively forgotten — recall them to reactivate</p>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th class="col-text">Memory</th>
+                    <th class="col-strength">Strength</th>
+                    <th class="col-bucket">Bucket</th>
+                    <th class="col-actions"></th>
+                  </tr>
+                </thead>
+                <tbody id="dormantBody"></tbody>
+              </table>
+            </div>
           </div>
         </div>
 

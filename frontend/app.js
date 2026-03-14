@@ -1,6 +1,6 @@
 /* ── State ──────────────────────────────────────────────────────── */
 const state = {
-  view: "all",          // "all" | "bucket" | "app"
+  view: "all",          // "all" | "bucket" | "app" | "health"
   buckets: [],
   apps: [],
   selectedBucket: null,
@@ -8,6 +8,9 @@ const state = {
   allItems: [],
   bucketItems: [],
   appItems: [],
+  atRiskItems: [],
+  dormantItems: [],
+  healthData: null,
   // Pending cedar permission edits: { [memory_type]: { [action]: bool } }
   pendingPermissions: {},
   pendingEnabled: null,
@@ -21,11 +24,14 @@ const $ = (id) => document.getElementById(id);
 
 const navAll             = $("navAll");
 const navAllCount        = $("navAllCount");
+const navHealth          = $("navHealth");
+const navHealthAlert     = $("navHealthAlert");
 const bucketNav          = $("bucketNav");
 const appsNav            = $("appsNav");
 const viewAll            = $("viewAll");
 const viewBucket         = $("viewBucket");
 const viewApp            = $("viewApp");
+const viewHealth         = $("viewHealth");
 const allMemoryCount     = $("allMemoryCount");
 const allMemoryBody      = $("allMemoryBody");
 const searchInput        = $("searchInput");
@@ -88,6 +94,7 @@ async function boot() {
 
 function bindEvents() {
   navAll.addEventListener("click", () => switchView("all"));
+  navHealth.addEventListener("click", () => switchView("health"));
 
   // All memory
   searchInput.addEventListener("input", () => { syncClear(searchInput, searchClearBtn); debounce("all", runAllSearch); });
@@ -136,6 +143,10 @@ function bindEvents() {
   $("deleteConfirmDo").addEventListener("click", doDeleteMemory);
   deleteConfirmModal.addEventListener("click", (e) => { if (e.target === deleteConfirmModal) closeDeleteConfirm(); });
 
+  // Memory health view
+  if ($("refreshHealthBtn")) $("refreshHealthBtn").addEventListener("click", loadHealthView);
+  if ($("healthPanelClose")) $("healthPanelClose").addEventListener("click", () => $("memoryHealthPanel").classList.add("hidden"));
+
   // Canvas sync
   canvasSyncBtn.addEventListener("click", syncCanvas);
 
@@ -181,8 +192,10 @@ function switchView(view, payload = null) {
   viewAll.classList.toggle("hidden", view !== "all");
   viewBucket.classList.toggle("hidden", view !== "bucket");
   viewApp.classList.toggle("hidden", view !== "app");
+  viewHealth.classList.toggle("hidden", view !== "health");
 
   navAll.classList.toggle("active", view === "all");
+  navHealth.classList.toggle("active", view === "health");
   renderBucketNav();
   renderAppsNav();
 
@@ -194,6 +207,8 @@ function switchView(view, payload = null) {
   } else if (view === "app") {
     state.selectedApp = payload;
     loadApp(payload);
+  } else if (view === "health") {
+    loadHealthView();
   }
 }
 
@@ -213,6 +228,18 @@ async function refreshAll() {
   renderAppsNav();
   renderBucketFilterOptions();
   await loadAll();
+
+  // Background: load health data to update sidebar badge
+  api("/api/wallet/memory/health").then(h => {
+    state.healthData = h;
+    const atRisk = (h.overall?.at_risk ?? 0) + (h.overall?.dormant ?? 0);
+    if (atRisk > 0) {
+      navHealthAlert.textContent = atRisk;
+      navHealthAlert.classList.remove("hidden");
+    } else {
+      navHealthAlert.classList.add("hidden");
+    }
+  }).catch(() => {});
 }
 
 /* ── All Memory ─────────────────────────────────────────────────── */
@@ -248,17 +275,18 @@ async function runAllSearch() {
 function renderAllTable(items) {
   allMemoryBody.innerHTML = "";
   allMemoryCount.textContent = items.length;
-  if (!items.length) { allMemoryBody.appendChild(emptyRow(5)); return; }
+  if (!items.length) { allMemoryBody.appendChild(emptyRow(6)); return; }
 
   for (const item of items) {
     const slug = item.memory_type || item.bucket || "";
     const row  = document.createElement("tr");
     row.innerHTML = `
       <td class="col-text"><span class="cell-text">${esc(trunc(item.plain_text || item.short_summary || "", 200))}</span></td>
+      <td class="col-strength">${strengthCell(item.memory)}</td>
       <td class="col-bucket">${bucketTag(slug)}</td>
       <td class="col-by">${updatedBy(item.changed_by)}</td>
       <td class="col-date"><span class="cell-date">${relDate(item.updated_at)}</span></td>
-      <td class="col-actions">${rowActions()}</td>`;
+      <td class="col-actions">${rowActions(item)}</td>`;
     wireRowActions(row, item);
     allMemoryBody.appendChild(row);
   }
@@ -298,15 +326,16 @@ async function runBucketSearch() {
 
 function renderBucketTable(items) {
   bucketMemoryBody.innerHTML = "";
-  if (!items.length) { bucketMemoryBody.appendChild(emptyRow(4)); return; }
+  if (!items.length) { bucketMemoryBody.appendChild(emptyRow(5)); return; }
 
   for (const item of items) {
     const row = document.createElement("tr");
     row.innerHTML = `
       <td class="col-text"><span class="cell-text">${esc(trunc(item.plain_text || item.short_summary || "", 240))}</span></td>
+      <td class="col-strength">${strengthCell(item.memory)}</td>
       <td class="col-by">${updatedBy(item.changed_by)}</td>
       <td class="col-date"><span class="cell-date">${relDate(item.updated_at)}</span></td>
-      <td class="col-actions">${rowActions()}</td>`;
+      <td class="col-actions">${rowActions(item)}</td>`;
     wireRowActions(row, item);
     bucketMemoryBody.appendChild(row);
   }
@@ -403,8 +432,18 @@ function renderAppMemoryTable(items) {
 }
 
 /* ── Row action helpers ─────────────────────────────────────────── */
-function rowActions() {
+function rowActions(item) {
+  const mem = item?.memory || {};
+  const isDormant = mem.consolidation_state === "dormant";
+  const isFading  = mem.strength_label === "fading" || mem.strength_label === "weak" || isDormant;
+  const recallTitle = isDormant ? "Reactivate this memory" : "Recall to strengthen memory";
   return `<div class="row-actions">
+    ${isFading ? `<button class="btn-row btn-row-recall" title="${recallTitle}" type="button" aria-label="Reinforce">
+      <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
+        <path d="M11.5 2.5A5 5 0 1 0 12 6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M12 2.5V5.5H9" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+    </button>` : ""}
     <button class="btn-row btn-row-edit" title="Edit memory" type="button" aria-label="Edit">
       <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
         <path d="M9.5 2.5l2 2L4 12H2v-2L9.5 2.5z" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
@@ -419,6 +458,13 @@ function rowActions() {
 }
 
 function wireRowActions(row, item) {
+  const recallBtn = row.querySelector(".btn-row-recall");
+  if (recallBtn) {
+    recallBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      recallMemory(item, recallBtn);
+    });
+  }
   row.querySelector(".btn-row-edit").addEventListener("click", (e) => {
     e.stopPropagation();
     openMemoryModal(item, null);
@@ -427,6 +473,140 @@ function wireRowActions(row, item) {
     e.stopPropagation();
     openDeleteConfirm(item);
   });
+}
+
+/* ── Human memory: recall / reinforce ──────────────────────────── */
+async function recallMemory(item, btn) {
+  const bucket = item.memory_type || item.bucket;
+  const key    = item.key;
+  if (!bucket || !key) return;
+
+  if (btn) { btn.disabled = true; }
+  try {
+    const result = await api("/api/wallet/memory/recall", {
+      method: "POST",
+      body: JSON.stringify({ bucket, key }),
+    });
+    // Update the item's memory fields in place and re-render
+    if (result.object?.memory) {
+      item.memory = result.object.memory;
+      // Update the row's strength cell
+      const td = btn?.closest("tr")?.querySelector(".col-strength");
+      if (td) td.innerHTML = strengthCell(item.memory);
+      // Remove recall button if now strong enough
+      const mem = item.memory;
+      if (mem.strength_label !== "fading" && mem.strength_label !== "weak" && mem.consolidation_state !== "dormant") {
+        btn?.closest(".row-actions")?.querySelector(".btn-row-recall")?.remove();
+      }
+    }
+  } catch (err) {
+    showError(err);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+/* ── Memory Health View ─────────────────────────────────────────── */
+async function loadHealthView() {
+  $("healthRingArc").style.strokeDashoffset = "201";
+  $("healthRingLabel").textContent = "…";
+  $("atRiskBody").innerHTML = `<tr><td colspan="5"><span class="skeleton" style="width:200px"></span></td></tr>`;
+  $("dormantBody").innerHTML = `<tr><td colspan="4"><span class="skeleton" style="width:200px"></span></td></tr>`;
+
+  try {
+    const [health, atRisk, dormant] = await Promise.all([
+      api("/api/wallet/memory/health"),
+      api("/api/wallet/memory/at-risk?limit=30"),
+      api("/api/wallet/memory/dormant?limit=30"),
+    ]);
+
+    state.healthData  = health;
+    state.atRiskItems = atRisk.items || [];
+    state.dormantItems = dormant.items || [];
+
+    const overall = health.overall || {};
+    const score   = overall.overall_score ?? 0;
+
+    // Update sidebar badge
+    const alertCount = (overall.at_risk ?? 0) + (overall.dormant ?? 0);
+    navHealthAlert.textContent = alertCount;
+    navHealthAlert.classList.toggle("hidden", alertCount === 0);
+
+    // Ring arc
+    const circumference = 201;
+    const offset = circumference - (score / 100) * circumference;
+    $("healthRingArc").style.strokeDashoffset = offset;
+    const ringColor = score >= 75 ? "var(--green)" : score >= 45 ? "var(--gold)" : "var(--red)";
+    $("healthRingArc").style.stroke = ringColor;
+    $("healthRingLabel").textContent = `${Math.round(score)}%`;
+    $("healthOverallScore").textContent = `${Math.round(score)}% health`;
+
+    // Stat counts
+    ["strong","moderate","fading","weak","dormant"].forEach(k => {
+      const el = $(`hsStat-${k}`);
+      if (el) el.textContent = overall[k] ?? 0;
+    });
+
+    // Per-bucket bars
+    const barsEl = $("healthBucketBars");
+    barsEl.innerHTML = "";
+    const buckets = health.buckets || [];
+    for (const b of buckets) {
+      const s = b.overall_score ?? 0;
+      const barColor = s >= 75 ? "var(--green)" : s >= 45 ? "var(--gold)" : "var(--red)";
+      const bar = document.createElement("div");
+      bar.className = "bucket-health-bar-row";
+      bar.innerHTML = `
+        <div class="bhb-label">
+          <span class="bucket-dot" data-bucket="${esc(knownBuckets.has(b.bucket) ? b.bucket : "default")}"></span>
+          <span>${esc(b.bucket_name || b.bucket)}</span>
+          <span class="bhb-score" style="color:${barColor}">${Math.round(s)}%</span>
+        </div>
+        <div class="bhb-track">
+          <div class="bhb-fill" style="width:${s}%;background:${barColor}"></div>
+        </div>
+        <div class="bhb-counts">
+          <span class="hs-dot hs-strong" style="margin-right:3px"></span>${b.strong ?? 0} strong &nbsp;
+          <span class="hs-dot hs-fading" style="margin-right:3px"></span>${(b.fading ?? 0) + (b.weak ?? 0)} fading &nbsp;
+          <span class="hs-dot hs-dormant" style="margin-right:3px"></span>${b.dormant ?? 0} dormant
+        </div>`;
+      barsEl.appendChild(bar);
+    }
+
+    // At-risk table
+    const atRiskCount = $("atRiskCount");
+    atRiskCount.textContent = state.atRiskItems.length;
+    renderHealthTable($("atRiskBody"), state.atRiskItems, true);
+
+    // Dormant table
+    const dormantCount = $("dormantCount");
+    dormantCount.textContent = state.dormantItems.length;
+    renderHealthTable($("dormantBody"), state.dormantItems, false);
+
+  } catch (err) {
+    showError(err);
+  }
+}
+
+function renderHealthTable(tbody, items, showDate) {
+  tbody.innerHTML = "";
+  const cols = showDate ? 5 : 4;
+  if (!items.length) { tbody.appendChild(emptyRow(cols)); return; }
+  for (const item of items) {
+    const slug = item.memory_type || "";
+    const row  = document.createElement("tr");
+    const dateCell = showDate
+      ? `<td class="col-date"><span class="cell-date">${relDate((item.memory || {}).last_recalled_at || item.updated_at)}</span></td>`
+      : "";
+    row.innerHTML = `
+      <td class="col-text"><span class="cell-text">${esc(trunc(item.plain_text || item.short_summary || "", 200))}</span></td>
+      <td class="col-strength">${strengthCell(item.memory)}</td>
+      <td class="col-bucket">${bucketTag(slug)}</td>
+      ${dateCell}
+      <td class="col-actions">${rowActions(item)}</td>`;
+    wireRowActions(row, item);
+    tbody.appendChild(row);
+  }
 }
 
 /* ── Memory add / edit modal ────────────────────────────────────── */
@@ -956,6 +1136,23 @@ function actionTag(action) {
   };
   const m = map[action] || { label: action, cls: "action-read" };
   return `<span class="action-tag ${m.cls}">${esc(m.label)}</span>`;
+}
+
+/* ── Memory strength cell ───────────────────────────────────────── */
+function strengthCell(mem) {
+  if (!mem) return `<span class="strength-bar-wrap"><span class="strength-bar-track"><span class="strength-bar-fill strength-strong" style="width:100%"></span></span></span>`;
+  const s     = mem.effective_strength ?? 1.0;
+  const label = mem.strength_label || "strong";
+  const state_label = mem.consolidation_state || "long_term";
+  const pct   = Math.round(s * 100);
+  const dormIn = mem.days_until_dormant;
+  const title  = `${pct}% strength · ${state_label.replace("_"," ")}${dormIn != null ? ` · forgotten in ~${Math.round(dormIn)}d` : ""}`;
+  return `<div class="strength-bar-wrap" title="${esc(title)}">
+    <span class="strength-bar-track">
+      <span class="strength-bar-fill ${esc(mem.strength_color || "strength-strong")}" style="width:${pct}%"></span>
+    </span>
+    <span class="strength-label ${esc(label)}">${pct}%</span>
+  </div>`;
 }
 
 /* ── Helpers ────────────────────────────────────────────────────── */

@@ -14,11 +14,16 @@ def _register(r: Router) -> None:
     r.add("GET",    "/api/wallet/apps/{app_id}/memories",       handle_app_memories)
     r.add("GET",    "/api/wallet/apps/{app_id}/access-log",    handle_app_access_log)
     r.add("GET",    "/api/wallet/apps/{app_id}",                handle_get_app)
+    # Human memory model endpoints
+    r.add("GET",    "/api/wallet/memory/health",                handle_memory_health)
+    r.add("GET",    "/api/wallet/memory/at-risk",               handle_memory_at_risk)
+    r.add("GET",    "/api/wallet/memory/dormant",               handle_memory_dormant)
     r.add("POST",   "/api/wallet/object",                       handle_post_object)
     r.add("POST",   "/api/wallet/buckets",                      handle_post_bucket)
     r.add("POST",   "/api/wallet/context",                      handle_context)
     r.add("POST",   "/api/wallet/search",                       handle_search)
     r.add("POST",   "/api/wallet/nl",                           handle_nl)
+    r.add("POST",   "/api/wallet/memory/recall",                handle_memory_recall)
     r.add("PUT",    "/api/wallet/object",                       handle_put_object)
     r.add("PATCH",  "/api/wallet/apps/{app_id}",                handle_patch_app)
     r.add("DELETE", "/api/wallet/object",                       handle_delete_object)
@@ -220,3 +225,40 @@ def handle_delete_bucket(ctx: RequestContext) -> None:
     confirmation_text = str(body.get("confirm_text") or "").strip()
     deleted = ctx.wallet_service.delete_bucket(bucket=bucket, confirmation_text=confirmation_text)
     ctx.send_json(200, {"deleted": deleted, "bucket": bucket})
+
+
+# ── Human memory model endpoints ─────────────────────────────────────────────
+
+def handle_memory_health(ctx: RequestContext) -> None:
+    """Return aggregate memory health: overall score, per-bucket breakdown, at-risk counts."""
+    health = ctx.wallet_service.get_memory_health()
+    ctx.send_json(200, health)
+
+
+def handle_memory_at_risk(ctx: RequestContext) -> None:
+    """Return memories approaching the dormant threshold — candidates for review/reinforcement."""
+    limit = int(ctx.qget("limit", "20"))
+    items = ctx.wallet_service.get_at_risk_memories(limit=limit)
+    ctx.send_json(200, {"count": len(items), "items": items})
+
+
+def handle_memory_dormant(ctx: RequestContext) -> None:
+    """Return memories that have effectively been forgotten (strength below dormant threshold)."""
+    limit = int(ctx.qget("limit", "20"))
+    items = ctx.wallet_service.get_dormant_memories(limit=limit)
+    ctx.send_json(200, {"count": len(items), "items": items})
+
+
+def handle_memory_recall(ctx: RequestContext) -> None:
+    """
+    Record a recall event for a memory, strengthening it via spaced repetition.
+    Body: { bucket, key }
+    """
+    body = ctx.read_body()
+    bucket = str(body.get("bucket") or "").strip()
+    key = str(body.get("key") or "").strip()
+    if not bucket or not key:
+        ctx.send_json(400, {"error": "bucket and key are required"})
+        return
+    obj = ctx.wallet_service.recall_object(bucket=bucket, key=key)
+    ctx.send_json(200, {"object": obj, "status": "reinforced"})

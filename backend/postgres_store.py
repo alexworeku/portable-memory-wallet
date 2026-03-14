@@ -9,6 +9,20 @@ from datetime import datetime, timezone
 from dataclasses import dataclass
 from typing import Any
 
+from backend.memory_engine import (
+    compute_salience,
+    consolidation_state,
+    decay_rate_for_bucket,
+    effective_strength,
+    memory_nature_for_bucket,
+    reinforce,
+    strength_label,
+    days_until_dormant,
+    DORMANT_THRESHOLD,
+    AT_RISK_THRESHOLD,
+    _parse_dt,
+)
+
 
 NON_ALNUM = re.compile(r"[^a-z0-9]+", re.IGNORECASE)
 
@@ -104,6 +118,13 @@ class PMWPostgresStore:
             summary TEXT NOT NULL DEFAULT '',
             word_count INTEGER NOT NULL DEFAULT 0,
             char_count INTEGER NOT NULL DEFAULT 0,
+            -- Human memory model fields
+            base_strength DOUBLE PRECISION NOT NULL DEFAULT 1.0,
+            decay_rate DOUBLE PRECISION NOT NULL DEFAULT 0.1,
+            salience DOUBLE PRECISION NOT NULL DEFAULT 0.5,
+            last_recalled_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            recall_count INTEGER NOT NULL DEFAULT 0,
+            memory_nature TEXT NOT NULL DEFAULT 'semantic',
             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
             updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
             UNIQUE (learner_id, bucket_slug, memory_key),
@@ -115,6 +136,7 @@ class PMWPostgresStore:
 
         CREATE INDEX IF NOT EXISTS idx_pmw_buckets_learner ON pmw_buckets (learner_id);
         CREATE INDEX IF NOT EXISTS idx_pmw_memories_lookup ON pmw_memories (learner_id, bucket_slug, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_pmw_memories_strength ON pmw_memories (learner_id, base_strength, last_recalled_at);
 
         CREATE TABLE IF NOT EXISTS pmw_access_log (
             id BIGSERIAL PRIMARY KEY,
@@ -130,6 +152,18 @@ class PMWPostgresStore:
             ON pmw_access_log (learner_id, app_id, logged_at DESC);
         """
         self._execute(schema_sql)
+
+        # Migrate existing tables to add human memory columns (idempotent)
+        migration_sql = """
+        ALTER TABLE pmw_memories ADD COLUMN IF NOT EXISTS base_strength DOUBLE PRECISION NOT NULL DEFAULT 1.0;
+        ALTER TABLE pmw_memories ADD COLUMN IF NOT EXISTS decay_rate DOUBLE PRECISION NOT NULL DEFAULT 0.1;
+        ALTER TABLE pmw_memories ADD COLUMN IF NOT EXISTS salience DOUBLE PRECISION NOT NULL DEFAULT 0.5;
+        ALTER TABLE pmw_memories ADD COLUMN IF NOT EXISTS last_recalled_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+        ALTER TABLE pmw_memories ADD COLUMN IF NOT EXISTS recall_count INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE pmw_memories ADD COLUMN IF NOT EXISTS memory_nature TEXT NOT NULL DEFAULT 'semantic';
+        CREATE INDEX IF NOT EXISTS idx_pmw_memories_strength ON pmw_memories (learner_id, base_strength, last_recalled_at);
+        """
+        self._execute(migration_sql)
 
     def seed_default_buckets(self, *, learner_id: str) -> None:
         for seed in DEFAULT_BUCKET_SEEDS:
@@ -249,6 +283,12 @@ class PMWPostgresStore:
                 source,
                 embedding_model,
                 COALESCE(array_length(content_embedding, 1), 0)::int AS vector_dims,
+                base_strength,
+                decay_rate,
+                salience,
+                last_recalled_at::text AS last_recalled_at,
+                recall_count,
+                memory_nature,
                 created_at::text AS created_at,
                 updated_at::text AS updated_at
             FROM pmw_memories
@@ -290,6 +330,12 @@ class PMWPostgresStore:
                 m.source,
                 m.embedding_model,
                 COALESCE(array_length(m.content_embedding, 1), 0)::int AS vector_dims,
+                m.base_strength,
+                m.decay_rate,
+                m.salience,
+                m.last_recalled_at::text AS last_recalled_at,
+                m.recall_count,
+                m.memory_nature,
                 m.created_at::text AS created_at,
                 m.updated_at::text AS updated_at
             FROM pmw_memories m
@@ -323,6 +369,12 @@ class PMWPostgresStore:
                 m.source,
                 m.embedding_model,
                 COALESCE(array_length(m.content_embedding, 1), 0)::int AS vector_dims,
+                m.base_strength,
+                m.decay_rate,
+                m.salience,
+                m.last_recalled_at::text AS last_recalled_at,
+                m.recall_count,
+                m.memory_nature,
                 m.created_at::text AS created_at,
                 m.updated_at::text AS updated_at
             FROM pmw_memories m
@@ -336,6 +388,154 @@ class PMWPostgresStore:
         ) t;
         """
         return self._query_json_object(sql)
+
+    def recall_memory(self, *, learner_id: str, bucket_slug: str, memory_key: str) -> dict[str, Any] | None:
+        """
+        Record a retrieval event for a memory, applying spaced repetition strengthening.
+        Returns the updated memory record.
+        """
+        slug = self.slugify(bucket_slug)
+        key = self._normalize_key(memory_key)
+        record = self.get_memory(learner_id=learner_id, bucket_slug=slug, memory_key=key)
+        if record is None:
+            return None
+
+        now = datetime.now(timezone.utc)
+        base_strength = float(record.get("base_strength") or 1.0)
+        decay_rate    = float(record.get("decay_rate") or 0.1)
+        salience      = float(record.get("salience") or 0.5)
+        last_recalled = _parse_dt(record.get("last_recalled_at")) or now
+
+        new_strength, new_decay = reinforce(base_strength, decay_rate, salience, last_recalled, now)
+
+        sql = f"""
+        UPDATE pmw_memories
+           SET base_strength    = {new_strength},
+               decay_rate       = {new_decay},
+               last_recalled_at = NOW(),
+               recall_count     = recall_count + 1,
+               updated_at       = NOW()
+         WHERE learner_id  = {self._q(learner_id)}
+           AND bucket_slug  = {self._q(slug)}
+           AND memory_key   = {self._q(key)};
+        """
+        self._execute(sql)
+        return self.get_memory(learner_id=learner_id, bucket_slug=slug, memory_key=key)
+
+    def list_all_memories_for_health(self, *, learner_id: str) -> list[dict[str, Any]]:
+        """Fetch lightweight records (strength fields only) for health computation."""
+        sql = f"""
+        SELECT COALESCE(json_agg(row_to_json(t)), '[]'::json)::text
+        FROM (
+            SELECT
+                bucket_slug AS memory_type,
+                base_strength,
+                decay_rate,
+                salience,
+                last_recalled_at::text AS last_recalled_at,
+                recall_count,
+                memory_nature,
+                created_at::text AS created_at
+            FROM pmw_memories
+            WHERE learner_id = {self._q(learner_id)}
+        ) t;
+        """
+        return self._query_json_array(sql)
+
+    def list_at_risk_memories(self, *, learner_id: str, limit: int = 50) -> list[dict[str, Any]]:
+        """
+        Return memories that are fading (strength in dormant–at_risk range).
+        Fetches candidates and filters by computed effective strength in Python.
+        """
+        sql = f"""
+        SELECT COALESCE(json_agg(row_to_json(t) ORDER BY t.last_recalled_at ASC), '[]'::json)::text
+        FROM (
+            SELECT
+                m.memory_key AS entry_id,
+                m.memory_key AS key,
+                m.bucket_slug AS memory_type,
+                b.display_name AS memory_type_name,
+                m.title,
+                m.content_text AS plain_text,
+                m.source,
+                m.base_strength,
+                m.decay_rate,
+                m.salience,
+                m.last_recalled_at::text AS last_recalled_at,
+                m.recall_count,
+                m.memory_nature,
+                m.created_at::text AS created_at,
+                m.updated_at::text AS updated_at
+            FROM pmw_memories m
+            JOIN pmw_buckets b
+              ON b.learner_id = m.learner_id
+             AND b.bucket_slug = m.bucket_slug
+            WHERE m.learner_id = {self._q(learner_id)}
+        ) t
+        LIMIT 500;
+        """
+        all_rows = self._query_json_array(sql)
+        now = datetime.now(timezone.utc)
+        at_risk = []
+        for row in all_rows:
+            s = effective_strength(
+                float(row.get("base_strength") or 1.0),
+                float(row.get("decay_rate") or 0.1),
+                float(row.get("salience") or 0.5),
+                _parse_dt(row.get("last_recalled_at")) or now,
+                now,
+            )
+            if DORMANT_THRESHOLD <= s < AT_RISK_THRESHOLD:
+                row["effective_strength"] = s
+                at_risk.append(row)
+        at_risk.sort(key=lambda r: r.get("effective_strength") or 0.0)
+        return at_risk[:limit]
+
+    def list_dormant_memories(self, *, learner_id: str, limit: int = 50) -> list[dict[str, Any]]:
+        """Return memories that have decayed below the dormant threshold."""
+        sql = f"""
+        SELECT COALESCE(json_agg(row_to_json(t) ORDER BY t.last_recalled_at ASC), '[]'::json)::text
+        FROM (
+            SELECT
+                m.memory_key AS entry_id,
+                m.memory_key AS key,
+                m.bucket_slug AS memory_type,
+                b.display_name AS memory_type_name,
+                m.title,
+                m.content_text AS plain_text,
+                m.source,
+                m.base_strength,
+                m.decay_rate,
+                m.salience,
+                m.last_recalled_at::text AS last_recalled_at,
+                m.recall_count,
+                m.memory_nature,
+                m.created_at::text AS created_at,
+                m.updated_at::text AS updated_at
+            FROM pmw_memories m
+            JOIN pmw_buckets b
+              ON b.learner_id = m.learner_id
+             AND b.bucket_slug = m.bucket_slug
+            WHERE m.learner_id = {self._q(learner_id)}
+        ) t
+        LIMIT 500;
+        """
+        all_rows = self._query_json_array(sql)
+        now = datetime.now(timezone.utc)
+        dormant = []
+        for row in all_rows:
+            s = effective_strength(
+                float(row.get("base_strength") or 1.0),
+                float(row.get("decay_rate") or 0.1),
+                float(row.get("salience") or 0.5),
+                _parse_dt(row.get("last_recalled_at")) or now,
+                now,
+            )
+            if s < DORMANT_THRESHOLD:
+                row["effective_strength"] = s
+                dormant.append(row)
+        dormant.sort(key=lambda r: r.get("effective_strength") or 0.0)
+        return dormant[:limit]
 
     def upsert_memory(
         self,
@@ -367,6 +567,11 @@ class PMWPostgresStore:
         word_count = len([item for item in normalized_text.split() if item])
         char_count = len(normalized_text)
 
+        # Human memory fields
+        init_decay = decay_rate_for_bucket(slug)
+        init_salience = compute_salience(normalized_text, slug, normalized_source)
+        init_nature = memory_nature_for_bucket(slug)
+
         sql = f"""
         INSERT INTO pmw_memories (
             learner_id,
@@ -382,6 +587,12 @@ class PMWPostgresStore:
             summary,
             word_count,
             char_count,
+            base_strength,
+            decay_rate,
+            salience,
+            last_recalled_at,
+            recall_count,
+            memory_nature,
             created_at,
             updated_at
         ) VALUES (
@@ -398,6 +609,12 @@ class PMWPostgresStore:
             {self._q(summary)},
             {word_count},
             {char_count},
+            1.0,
+            {init_decay},
+            {init_salience},
+            NOW(),
+            0,
+            {self._q(init_nature)},
             NOW(),
             NOW()
         )
@@ -413,6 +630,10 @@ class PMWPostgresStore:
             summary = EXCLUDED.summary,
             word_count = EXCLUDED.word_count,
             char_count = EXCLUDED.char_count,
+            salience = EXCLUDED.salience,
+            memory_nature = EXCLUDED.memory_nature,
+            base_strength = 1.0,
+            last_recalled_at = NOW(),
             updated_at = NOW();
         """
         self._execute(sql)
@@ -456,23 +677,32 @@ class PMWPostgresStore:
             word_count = len([w for w in text.split() if w])
             char_count = len(text)
 
+            # Human memory fields
+            init_decay    = decay_rate_for_bucket(slug)
+            init_salience = compute_salience(text, slug, src)
+            init_nature   = memory_nature_for_bucket(slug)
+
             rows.append((learner_id, slug, key, title, text,
                          tags, attrs, embedding, src,
-                         summary, word_count, char_count))
+                         summary, word_count, char_count,
+                         init_decay, init_salience, init_nature))
 
         total = 0
         for i in range(0, len(rows), batch_size):
             batch = rows[i : i + batch_size]
             values_parts = []
             for r in batch:
-                (lid, slug, key, title, text, tags, attrs, emb, src, summary, wc, cc) = r
+                (lid, slug, key, title, text, tags, attrs, emb, src,
+                 summary, wc, cc, idecay, isal, inature) = r
                 values_parts.append(
                     f"  ({self._q(lid)}, {self._q(slug)}, {self._q(key)}, "
                     f"{self._q(title)}, {self._q(text)}, "
                     f"{self._text_array(tags)}, {self._jsonb(attrs)}, "
                     f"{self._float_array(emb)}, 'pmw-hash-v2', "
                     f"{self._q(src)}, {self._q(summary)}, "
-                    f"{wc}, {cc}, NOW(), NOW())"
+                    f"{wc}, {cc}, "
+                    f"1.0, {idecay}, {isal}, NOW(), 0, {self._q(inature)}, "
+                    f"NOW(), NOW())"
                 )
             sql = f"""
 INSERT INTO pmw_memories (
@@ -481,6 +711,7 @@ INSERT INTO pmw_memories (
     tags, attributes,
     content_embedding, embedding_model,
     source, summary, word_count, char_count,
+    base_strength, decay_rate, salience, last_recalled_at, recall_count, memory_nature,
     created_at, updated_at
 ) VALUES
 {',\n'.join(values_parts)}
@@ -496,6 +727,10 @@ DO UPDATE SET
     summary           = EXCLUDED.summary,
     word_count        = EXCLUDED.word_count,
     char_count        = EXCLUDED.char_count,
+    salience          = EXCLUDED.salience,
+    memory_nature     = EXCLUDED.memory_nature,
+    base_strength     = 1.0,
+    last_recalled_at  = NOW(),
     updated_at        = NOW();
 """
             self._execute(sql)
@@ -551,6 +786,12 @@ DO UPDATE SET
                 m.source,
                 m.embedding_model,
                 to_json(m.content_embedding) AS embedding,
+                m.base_strength,
+                m.decay_rate,
+                m.salience,
+                m.last_recalled_at::text AS last_recalled_at,
+                m.recall_count,
+                m.memory_nature,
                 m.created_at::text AS created_at,
                 m.updated_at::text AS updated_at
             FROM pmw_memories m
@@ -565,13 +806,23 @@ DO UPDATE SET
         """
         rows = self._query_json_array(sql)
         query_embedding = self.text_embedding(text)
+        now = datetime.now(timezone.utc)
         ranked: list[dict[str, Any]] = []
         for row in rows:
             embedding = row.get("embedding")
             vector = [float(item) for item in embedding] if isinstance(embedding, list) else self.text_embedding(row.get("plain_text", ""))
-            score = self.cosine_similarity(query_embedding, vector)
+            semantic_score = self.cosine_similarity(query_embedding, vector)
+            # Weight by effective memory strength: stronger memories surface higher
+            mem_strength = effective_strength(
+                float(row.get("base_strength") or 1.0),
+                float(row.get("decay_rate") or 0.1),
+                float(row.get("salience") or 0.5),
+                _parse_dt(row.get("last_recalled_at")) or now,
+                now,
+            )
             row.pop("embedding", None)
-            row["score"] = round(score, 4)
+            row["score"] = round(semantic_score * (0.7 + 0.3 * mem_strength), 4)
+            row["semantic_score"] = round(semantic_score, 4)
             ranked.append(row)
 
         ranked.sort(key=lambda item: item.get("score") or 0.0, reverse=True)

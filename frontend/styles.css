@@ -18,6 +18,8 @@
 
   --green:       #16a34a;
   --green-bg:    #dcfce7;
+  --gold:        #ca8a04;
+  --gold-bg:     #fef9c3;
   --red:         #dc2626;
   --red-bg:      #fee2e2;
 
@@ -629,11 +631,12 @@ td {
 tr:last-child td { border-bottom: none; }
 tr:hover td { background: #fafbfc; }
 
-.col-text   { width: 54%; }
-.col-bucket { width: 14%; }
-.col-by     { width: 14%; }
-.col-date   { width: 13%; white-space: nowrap; }
-.col-actions { width: 72px; text-align: right; padding-right: 8px !important; }
+.col-text     { width: 46%; }
+.col-strength { width: 100px; white-space: nowrap; }
+.col-bucket   { width: 13%; }
+.col-by       { width: 12%; }
+.col-date     { width: 11%; white-space: nowrap; }
+.col-actions  { width: 88px; text-align: right; padding-right: 8px !important; }
 
 /* ── Row action buttons (edit / delete) ─────────────────────────── */
 .row-actions {
@@ -1085,3 +1088,229 @@ tr:hover .row-actions { opacity: 1; }
 }
 
 @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+
+/* ═══════════════════════════════════════════════════════════════════
+   Human Memory Model Styles
+   ═══════════════════════════════════════════════════════════════════ */
+
+/* ── Recall button (reinforce) ───────────────────────────────────── */
+.btn-row-recall {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+  border: none;
+  background: transparent;
+  color: var(--gold);
+  cursor: pointer;
+  transition: background .12s, color .12s;
+}
+.btn-row-recall:hover { background: var(--gold-bg); color: #92400e; }
+
+/* ── Strength bar ───────────────────────────────────────────────── */
+.strength-bar-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: default;
+}
+.strength-bar-track {
+  flex: 1;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--border);
+  overflow: hidden;
+  min-width: 48px;
+  max-width: 64px;
+}
+.strength-bar-fill {
+  height: 100%;
+  border-radius: 3px;
+  transition: width .4s ease;
+}
+.strength-bar-fill.strength-strong   { background: var(--green); }
+.strength-bar-fill.strength-moderate { background: #84cc16; }
+.strength-bar-fill.strength-fading   { background: var(--gold); }
+.strength-bar-fill.strength-weak     { background: #f97316; }
+.strength-bar-fill.strength-dormant  { background: var(--red); }
+
+.strength-label {
+  font-size: 11px;
+  font-weight: 500;
+  min-width: 26px;
+  text-align: right;
+}
+.strength-label.strong   { color: var(--green); }
+.strength-label.moderate { color: #65a30d; }
+.strength-label.fading   { color: var(--gold); }
+.strength-label.weak     { color: #ea580c; }
+.strength-label.dormant  { color: var(--red); }
+
+/* ── Sidebar health nav badge (warning) ─────────────────────────── */
+.nav-badge-warn {
+  background: var(--gold) !important;
+  color: #fff !important;
+}
+
+/* ── Memory Health View ─────────────────────────────────────────── */
+
+/* Health overview card */
+.health-overview-card {
+  display: flex;
+  align-items: center;
+  gap: 32px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 24px 28px;
+  margin-bottom: 24px;
+  box-shadow: var(--shadow-sm);
+}
+.health-ring-wrap {
+  position: relative;
+  width: 80px;
+  height: 80px;
+  flex-shrink: 0;
+}
+.health-ring { overflow: visible; }
+.health-ring-label {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text);
+}
+.health-overview-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+}
+.health-stat {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--text-2);
+}
+.hs-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.hs-strong   { background: var(--green); }
+.hs-moderate { background: #84cc16; }
+.hs-fading   { background: var(--gold); }
+.hs-weak     { background: #f97316; }
+.hs-dormant  { background: var(--red); }
+.hs-label { color: var(--muted); }
+.hs-count { font-weight: 600; color: var(--text); min-width: 20px; }
+
+/* Per-bucket health bars */
+.bucket-health-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 8px 0;
+}
+.bucket-health-bar-row { display: flex; flex-direction: column; gap: 4px; }
+.bhb-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-2);
+}
+.bhb-score { margin-left: auto; font-weight: 700; }
+.bhb-track {
+  height: 8px;
+  border-radius: 4px;
+  background: var(--border);
+  overflow: hidden;
+}
+.bhb-fill {
+  height: 100%;
+  border-radius: 4px;
+  transition: width .5s ease;
+}
+.bhb-counts {
+  font-size: 11.5px;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+/* ── Memory Health inline panel (All Memory view) ────────────────── */
+.memory-health-panel {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 16px 20px;
+  margin-bottom: 20px;
+  box-shadow: var(--shadow-sm);
+}
+.health-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+.health-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text);
+}
+.health-title { font-size: 13.5px; font-weight: 600; }
+.health-score-badge {
+  font-size: 11.5px;
+  font-weight: 600;
+  background: var(--green-bg);
+  color: var(--green);
+  padding: 2px 8px;
+  border-radius: 20px;
+}
+.health-stats {
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+}
+.at-risk-section {
+  margin-top: 12px;
+  border-top: 1px solid var(--border-soft);
+  padding-top: 12px;
+}
+.at-risk-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--gold);
+  margin-bottom: 8px;
+}
+.at-risk-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.at-risk-chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--gold-bg);
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+.btn-xs {
+  font-size: 12px;
+  padding: 4px 10px;
+  height: auto;
+  line-height: 1.4;
+}

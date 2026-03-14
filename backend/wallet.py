@@ -9,6 +9,16 @@ from backend.cedar_auth import CedarAuthorizer
 from backend.grant_store import CEDAR_ACTIONS, IntegrationGrantStore, normalize_access_profile, normalize_cedar_permissions
 from backend.postgres_store import PMWPostgresStore
 from backend.utils import isoformat_utc, parse_iso_utc, truncate_text, utc_now
+from backend.memory_engine import (
+    effective_strength,
+    consolidation_state,
+    strength_label,
+    strength_color,
+    days_until_dormant,
+    predict_forgetting_curve,
+    memory_health_score,
+    _parse_dt,
+)
 
 
 NON_ALNUM = re.compile(r"[^a-z0-9]+", re.IGNORECASE)
@@ -232,10 +242,13 @@ class PMWWalletService:
                 anchor_ids.add(str(view.get("entry_id") or ""))
 
         # Semantic search across all buckets, then strip anchors already in snapshot
+        # Results are already weighted by memory strength in semantic_search
         search_result = self.semantic_search(query=text, limit=limit + len(anchor_ids))
         relevant = [
             item for item in search_result["results"]
             if str(item.get("entry_id") or "") not in anchor_ids
+            # Exclude dormant memories from context (they're effectively forgotten)
+            and (item.get("memory") or {}).get("consolidation_state") != "dormant"
         ][:limit]
 
         return {
@@ -548,6 +561,79 @@ class PMWWalletService:
         buckets = self.relational_store.list_buckets(learner_id=self.learner_id)
         return [str(item.get("memory_type") or "").strip() for item in buckets if item.get("memory_type")]
 
+    def recall_object(self, *, bucket: str, key: str) -> dict[str, Any]:
+        """
+        Record a retrieval/recall event for a memory, strengthening it via spaced repetition.
+        Returns the updated memory record with refreshed strength.
+        """
+        bucket_slug = self._resolve_bucket(bucket)
+        if not self._is_allowed("GetObject", bucket_slug):
+            raise PermissionError("You do not have permission to view this memory type.")
+        row = self.relational_store.recall_memory(
+            learner_id=self.learner_id,
+            bucket_slug=bucket_slug,
+            memory_key=key,
+        )
+        if row is None:
+            raise FileNotFoundError(f"Memory entry not found: {bucket_slug}/{key}")
+        return self._record_view(row)
+
+    def get_memory_health(self) -> dict[str, Any]:
+        """
+        Compute aggregate memory health across all buckets.
+        Returns overall score, per-bucket breakdown, and at-risk counts.
+        """
+        all_records = self.relational_store.list_all_memories_for_health(learner_id=self.learner_id)
+        now = utc_now()
+
+        # Overall health
+        overall = memory_health_score(all_records, now)
+
+        # Per-bucket breakdown
+        by_bucket: dict[str, list[dict[str, Any]]] = {}
+        for r in all_records:
+            bucket = str(r.get("memory_type") or "")
+            by_bucket.setdefault(bucket, []).append(r)
+
+        buckets_health = []
+        for bucket_slug, records in by_bucket.items():
+            if not self._is_allowed("GetObject", bucket_slug):
+                continue
+            health = memory_health_score(records, now)
+            health["bucket"] = bucket_slug
+            health["bucket_name"] = _memory_type_label(bucket_slug)
+            buckets_health.append(health)
+
+        buckets_health.sort(key=lambda b: b.get("overall_score") or 0.0)
+
+        return {
+            "overall": overall,
+            "buckets": buckets_health,
+            "review_recommended": overall.get("at_risk", 0) > 0 or overall.get("dormant", 0) > 0,
+        }
+
+    def get_at_risk_memories(self, *, limit: int = 20) -> list[dict[str, Any]]:
+        """Return memories approaching forgetting, highest priority first."""
+        rows = self.relational_store.list_at_risk_memories(
+            learner_id=self.learner_id, limit=limit
+        )
+        filtered = []
+        for row in rows:
+            if self._is_allowed("GetObject", str(row.get("memory_type") or "")):
+                filtered.append(self._record_view(row))
+        return filtered
+
+    def get_dormant_memories(self, *, limit: int = 20) -> list[dict[str, Any]]:
+        """Return memories that have decayed below the dormant threshold (effectively forgotten)."""
+        rows = self.relational_store.list_dormant_memories(
+            learner_id=self.learner_id, limit=limit
+        )
+        filtered = []
+        for row in rows:
+            if self._is_allowed("GetObject", str(row.get("memory_type") or "")):
+                filtered.append(self._record_view(row))
+        return filtered
+
     def _record_view(self, record: dict[str, Any]) -> dict[str, Any]:
         memory_type = str(record.get("memory_type") or "")
         title = str(record.get("title") or "").strip() or "Saved note"
@@ -558,6 +644,23 @@ class PMWWalletService:
         source = str(record.get("source") or "manual")
         changed_by = _changed_by_label(source)
         short_summary = _short_summary(plain_text or title)
+
+        # Human memory fields
+        now = utc_now()
+        base_strength   = float(record.get("base_strength") or 1.0)
+        decay_rate      = float(record.get("decay_rate") or 0.1)
+        salience        = float(record.get("salience") or 0.5)
+        last_recalled   = _parse_dt(record.get("last_recalled_at")) or now
+        recall_count    = int(record.get("recall_count") or 0)
+        memory_nature   = str(record.get("memory_nature") or "semantic")
+        created_at_dt   = _parse_dt(record.get("created_at")) or now
+
+        eff_strength  = effective_strength(base_strength, decay_rate, salience, last_recalled, now)
+        state         = consolidation_state(recall_count, eff_strength, created_at_dt, now)
+        s_label       = strength_label(eff_strength)
+        s_color       = strength_color(eff_strength)
+        dormant_in    = days_until_dormant(base_strength, decay_rate, salience, last_recalled, now)
+
         return {
             "memory_type": memory_type,
             "memory_type_name": str(record.get("memory_type_name") or self._memory_type_name(memory_type)),
@@ -581,6 +684,20 @@ class PMWWalletService:
                 "embedding_model": record.get("embedding_model") or "pmw-hash-v2",
             },
             "vector_dims": int(record.get("vector_dims") or 0),
+            # Human memory model fields
+            "memory": {
+                "effective_strength": eff_strength,
+                "base_strength": base_strength,
+                "decay_rate": decay_rate,
+                "salience": salience,
+                "recall_count": recall_count,
+                "memory_nature": memory_nature,
+                "consolidation_state": state,
+                "strength_label": s_label,
+                "strength_color": s_color,
+                "last_recalled_at": record.get("last_recalled_at"),
+                "days_until_dormant": dormant_in,
+            },
         }
 
     def _connected_app_view(self, record: dict[str, Any]) -> dict[str, Any]:
