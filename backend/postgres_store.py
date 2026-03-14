@@ -537,6 +537,61 @@ class PMWPostgresStore:
         dormant.sort(key=lambda r: r.get("effective_strength") or 0.0)
         return dormant[:limit]
 
+    def list_memories_by_consolidation_state(
+        self,
+        *,
+        learner_id: str,
+        consolidation_state_filter: str,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        """Return memories in a given consolidation state, computed in Python."""
+        sql = f"""
+        SELECT COALESCE(json_agg(row_to_json(t)), '[]'::json)::text
+        FROM (
+            SELECT
+                m.memory_key AS entry_id,
+                m.memory_key AS key,
+                m.bucket_slug AS memory_type,
+                b.display_name AS memory_type_name,
+                m.title,
+                m.content_text AS plain_text,
+                m.tags,
+                m.attributes,
+                m.source,
+                m.base_strength,
+                m.decay_rate,
+                m.salience,
+                m.last_recalled_at::text AS last_recalled_at,
+                m.recall_count,
+                m.memory_nature,
+                m.created_at::text AS created_at,
+                m.updated_at::text AS updated_at
+            FROM pmw_memories m
+            JOIN pmw_buckets b ON b.learner_id = m.learner_id AND b.bucket_slug = m.bucket_slug
+            WHERE m.learner_id = {self._q(learner_id)}
+            LIMIT 2000
+        ) t;
+        """
+        all_rows = self._query_json_array(sql)
+        now = datetime.now(timezone.utc)
+        matched = []
+        for row in all_rows:
+            s = effective_strength(
+                float(row.get("base_strength") or 1.0),
+                float(row.get("decay_rate") or 0.1),
+                float(row.get("salience") or 0.5),
+                _parse_dt(row.get("last_recalled_at")) or now,
+                now,
+            )
+            rc = int(row.get("recall_count") or 0)
+            created = _parse_dt(row.get("created_at")) or now
+            cs = consolidation_state(rc, s, created, now)
+            if cs == consolidation_state_filter:
+                row["effective_strength"] = s
+                matched.append(row)
+        matched.sort(key=lambda r: r.get("effective_strength") or 0.0)
+        return matched[:limit]
+
     def upsert_memory(
         self,
         *,

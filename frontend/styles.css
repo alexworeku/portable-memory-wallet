@@ -1314,3 +1314,153 @@ tr:hover .row-actions { opacity: 1; }
   height: auto;
   line-height: 1.4;
 }
+
+/* ── Appbar chat link ────────────────────────────────────────────── */
+.appbar-chat {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+  text-decoration: none;
+  padding: 5px 12px;
+  border-radius: var(--radius-sm);
+  transition: background .12s, color .12s;
+}
+.appbar-chat:hover { background: var(--border-soft); color: var(--text); }
+
+/* ── State navigation dots ───────────────────────────────────────── */
+.state-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+}
+.dot-long    { background: var(--green); }
+.dot-short   { background: #84cc16; }
+.dot-working { background: var(--gold); }
+.dot-dormant { background: var(--red); }
+
+/* ── State summary chips ─────────────────────────────────────────── */
+.state-summary-row {
+  display: flex;
+  gap: 12px;
+  margin-bottom: 24px;
+  flex-wrap: wrap;
+}
+.state-chip {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 14px 20px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--panel);
+  cursor: pointer;
+  transition: box-shadow .12s, border-color .12s;
+  min-width: 90px;
+}
+.state-chip:hover { border-color: var(--accent); box-shadow: var(--shadow-sm); }
+.sc-count { font-size: 22px; font-weight: 700; line-height: 1; }
+.sc-label  { font-size: 11.5px; color: var(--muted); margin-top: 4px; font-weight: 500; }
+.chip-long    .sc-count { color: var(--green); }
+.chip-short   .sc-count { color: #65a30d; }
+.chip-working .sc-count { color: var(--gold); }
+.chip-dormant .sc-count { color: var(--red); }
+
+/* ── Domain health bars (health view) ────────────────────────────── */
+.domain-health-bars { display: flex; flex-direction: column; gap: 16px; padding: 8px 0; }
+.dhb-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 14px;
+  border-radius: var(--radius);
+  transition: background .12s;
+}
+.dhb-row:hover { background: var(--accent-bg); }
+.dhb-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 500;
+}
+.dhb-name { flex: 1; }
+.dhb-score { font-weight: 700; font-size: 13px; }
+.dhb-counts { font-size: 11.5px; color: var(--muted); margin-left: auto; }
+.dhb-track { height: 8px; border-radius: 4px; background: var(--border); overflow: hidden; }
+.dhb-fill  { height: 100%; border-radius: 4px; transition: width .5s ease; }
+
+/* ── Health stats grid ───────────────────────────────────────────── */
+.health-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(72px, 1fr));
+  gap: 12px;
+  flex: 1;
+}
+.hstat {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 10px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  border: 1px solid var(--border-soft);
+}
+.hstat-num  { font-size: 20px; font-weight: 700; line-height: 1; }
+.hstat-lbl  { font-size: 11px; color: var(--muted); margin-top: 3px; }
+.hstat-strong   .hstat-num { color: var(--green); }
+.hstat-moderate .hstat-num { color: #65a30d; }
+.hstat-fading   .hstat-num { color: var(--gold); }
+.hstat-weak     .hstat-num { color: #ea580c; }
+.hstat-dormant  .hstat-num { color: var(--red); }
+
+/* ── State icon header ───────────────────────────────────────────── */
+#stateIcon { margin-right: 4px; }
+
+/* ── State badge (in domain table) ──────────────────────────────── */
+.state-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 20px;
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.sb-long    { background: var(--green-bg);  color: var(--green); }
+.sb-short   { background: #f0fdf4;          color: #65a30d; }
+.sb-working { background: var(--gold-bg);   color: #92400e; }
+.sb-dormant { background: var(--red-bg);    color: var(--red); }
+
+/* ── Domain mini-health row ──────────────────────────────────────── */
+.domain-mini-health { margin-bottom: 12px; }
+.domain-mini-stats {
+  display: flex;
+  gap: 16px;
+  font-size: 12.5px;
+  color: var(--muted);
+  align-items: center;
+  flex-wrap: wrap;
+}
+.dms-item { display: flex; align-items: center; gap: 5px; }
+
+/* ── Health score chip (domain detail) ──────────────────────────── */
+.health-score-chip {
+  font-size: 13px;
+  font-weight: 600;
+  padding: 3px 10px;
+  border-radius: 20px;
+  background: var(--green-bg);
+  color: var(--green);
+  margin-left: 6px;
+}
+
+/* ── count-badge warning / danger ────────────────────────────────── */
+.count-badge.count-warn   { background: var(--gold-bg);  color: var(--gold); }
+.count-badge.count-danger { background: var(--red-bg);   color: var(--red); }
+
+/* ── col-state column ────────────────────────────────────────────── */
+.col-state { width: 110px; }

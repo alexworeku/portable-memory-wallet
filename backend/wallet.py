@@ -505,6 +505,14 @@ class PMWWalletService:
             "'remove goals <key>', or 'search <query> in goals'."
         )
 
+    def list_by_consolidation_state(self, *, state: str, limit: int = 100) -> list[dict[str, Any]]:
+        rows = self.relational_store.list_memories_by_consolidation_state(
+            learner_id=self.learner_id,
+            consolidation_state_filter=state,
+            limit=limit,
+        )
+        return [self._record_view(row) for row in rows if self._is_allowed("GetObject", str(row.get("memory_type") or ""))]
+
     def _is_allowed(self, action: str, bucket: str) -> bool:
         return self.cedar_authorizer.is_allowed(
             principal=self.principal,
@@ -588,6 +596,23 @@ class PMWWalletService:
 
         # Overall health
         overall = memory_health_score(all_records, now)
+
+        # Count by consolidation state
+        state_counts: dict[str, int] = {"working": 0, "short_term": 0, "long_term": 0, "dormant": 0}
+        for r in all_records:
+            now_local = now
+            s = effective_strength(
+                float(r.get("base_strength") or 1.0),
+                float(r.get("decay_rate") or 0.1),
+                float(r.get("salience") or 0.5),
+                _parse_dt(r.get("last_recalled_at")) or now_local,
+                now_local,
+            )
+            rc = int(r.get("recall_count") or 0)
+            created = _parse_dt(r.get("created_at")) or now_local
+            cs = consolidation_state(rc, s, created, now_local)
+            state_counts[cs] = state_counts.get(cs, 0) + 1
+        overall.update(state_counts)
 
         # Per-bucket breakdown
         by_bucket: dict[str, list[dict[str, Any]]] = {}

@@ -18,6 +18,7 @@ def _register(r: Router) -> None:
     r.add("GET",    "/api/wallet/memory/health",                handle_memory_health)
     r.add("GET",    "/api/wallet/memory/at-risk",               handle_memory_at_risk)
     r.add("GET",    "/api/wallet/memory/dormant",               handle_memory_dormant)
+    r.add("GET",    "/api/wallet/memory/state",                 handle_memory_by_state)
     r.add("POST",   "/api/wallet/object",                       handle_post_object)
     r.add("POST",   "/api/wallet/buckets",                      handle_post_bucket)
     r.add("POST",   "/api/wallet/context",                      handle_context)
@@ -247,6 +248,17 @@ def handle_memory_dormant(ctx: RequestContext) -> None:
     limit = int(ctx.qget("limit", "20"))
     items = ctx.wallet_service.get_dormant_memories(limit=limit)
     ctx.send_json(200, {"count": len(items), "items": items})
+
+
+def handle_memory_by_state(ctx: RequestContext) -> None:
+    state = ctx.qget("state") or "long_term"
+    valid = {"working", "short_term", "long_term", "dormant"}
+    if state not in valid:
+        ctx.send_json(400, {"error": f"state must be one of: {', '.join(sorted(valid))}"})
+        return
+    limit = int(ctx.qget("limit", "100"))
+    items = ctx.wallet_service.list_by_consolidation_state(state=state, limit=limit)
+    ctx.send_json(200, {"state": state, "count": len(items), "items": items})
 
 
 def handle_memory_recall(ctx: RequestContext) -> None:
