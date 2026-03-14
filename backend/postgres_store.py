@@ -136,7 +136,6 @@ class PMWPostgresStore:
 
         CREATE INDEX IF NOT EXISTS idx_pmw_buckets_learner ON pmw_buckets (learner_id);
         CREATE INDEX IF NOT EXISTS idx_pmw_memories_lookup ON pmw_memories (learner_id, bucket_slug, updated_at DESC);
-        CREATE INDEX IF NOT EXISTS idx_pmw_memories_strength ON pmw_memories (learner_id, base_strength, last_recalled_at);
 
         CREATE TABLE IF NOT EXISTS pmw_access_log (
             id BIGSERIAL PRIMARY KEY,
