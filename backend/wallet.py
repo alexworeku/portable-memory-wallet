@@ -43,7 +43,8 @@ def _source_prefix_for_client(client_id: str) -> str | None:
     """Map a connected-app client_id to the source prefix stored in pmw_memories."""
     mapping = {
         "canvas-lms": "canvas",
-        "pmw-chat-ui": "mcp",
+        "pmw-chat-ui": "ai-assistant",
+        "ai-assistant": "ai-assistant",
         "createai": "createai",
     }
     # Exact match first
@@ -803,8 +804,8 @@ def _memory_type_label(memory_type: str) -> str:
 
 def _friendly_app_name(client_id: str) -> str:
     _KNOWN_NAMES: dict[str, str] = {
-        "pmw-chat-ui": "CreateAI Chatbot",
-        "createai-chatbot": "CreateAI Chatbot",
+        "ai-assistant": "AI Assistant",
+        "pmw-chat-ui": "AI Assistant",
         "canvas-lms": "Canvas LMS",
     }
     if client_id in _KNOWN_NAMES:

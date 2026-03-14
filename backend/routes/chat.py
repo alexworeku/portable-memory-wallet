@@ -111,7 +111,7 @@ def _execute_tool(name: str, args: dict, wallet_service) -> dict:
         limit = min(int(args.get("limit") or 5), 20)
         rows = wallet_service.list_latest_memory(bucket=bucket, limit=limit)
         wallet_service.log_access(
-            app_id="pmw-chat-ui",
+            app_id="ai-assistant",
             action="read",
             bucket_slug=bucket,
             details=f"count:{len(rows)}",
@@ -121,9 +121,9 @@ def _execute_tool(name: str, args: dict, wallet_service) -> dict:
         bucket = args.get("bucket", "")
         text = args.get("text", "")
         title = args.get("title") or None
-        obj = wallet_service.put_text_object(bucket=bucket, text=text, title=title, source="pmw-chat-ui")
+        obj = wallet_service.put_text_object(bucket=bucket, text=text, title=title, source="ai-assistant")
         wallet_service.log_access(
-            app_id="pmw-chat-ui",
+            app_id="ai-assistant",
             action="write",
             bucket_slug=bucket,
             memory_key=str(obj.get("key") or ""),
