@@ -1,8 +1,8 @@
 from __future__ import annotations
+
 import os
 from . import RequestContext, Router
 from backend.canvas_adapter import CanvasAdapter, CanvasError
-from backend.canvas_pipeline import CanvasPipeline
 
 router = Router()
 
@@ -10,6 +10,7 @@ router = Router()
 def _register(r: Router) -> None:
     r.add("GET",  "/api/integrations/canvas/courses", handle_courses)
     r.add("POST", "/api/integrations/canvas/sync",    handle_sync)
+    r.add("POST", "/api/agents/canvas-sync",          handle_sync)  # alias
 
 
 def _get_canvas_adapter() -> CanvasAdapter:
@@ -27,9 +28,9 @@ def handle_courses(ctx: RequestContext) -> None:
         ctx.send_json(200, {
             "courses": [
                 {
-                    "id": str(c.get("id", "")),
-                    "name": c.get("name") or c.get("course_code", ""),
-                    "course_code": c.get("course_code", ""),
+                    "id":             str(c.get("id", "")),
+                    "name":           c.get("name") or c.get("course_code", ""),
+                    "course_code":    c.get("course_code", ""),
                     "workflow_state": c.get("workflow_state", ""),
                 }
                 for c in courses
@@ -49,8 +50,8 @@ def handle_sync(ctx: RequestContext) -> None:
         return
 
     # Block sync if the canvas-lms integration is disabled
-    canvas_grant = ctx.wallet_service.grant_store.get(
-        user_id=ctx.wallet_service.owner_user_id,
+    canvas_grant = ctx.grant_store.get(
+        user_id=ctx.owner_user_id,
         client_id="canvas-lms",
     )
     if canvas_grant and not canvas_grant.enabled:
@@ -62,44 +63,32 @@ def handle_sync(ctx: RequestContext) -> None:
     if course_ids is not None and not isinstance(course_ids, list):
         ctx.send_json(400, {"error": "course_ids must be a list of strings"})
         return
-    use_agent = ctx.qget("agent", "false").lower() in ("true", "1", "yes")
 
     try:
-        if use_agent:
-            from backend.agents import CanvasAgent
-            agent  = CanvasAgent()
-            result = agent.sync(
-                adapter,
-                ctx.wallet_service,
-                course_ids=[str(c) for c in course_ids] if course_ids else None,
-            )
-            ctx.wallet_service.grant_store.record_memory_access(
-                user_id=ctx.wallet_service.owner_user_id,
-                client_id="canvas-lms",
-            )
-            ctx.wallet_service.log_access(
-                app_id="canvas-agent",
-                action="sync",
-                details=(
-                    f"saved:{result.base.saved},"
-                    f"skipped:{result.base.skipped},"
-                    f"llm_calls:{result.llm_calls},"
-                    f"fallbacks:{result.llm_fallbacks}"
-                ),
-            )
-            ctx.send_json(200, {"status": "ok", "mode": "agent", "sync": result.to_dict()})
-        else:
-            pipeline = CanvasPipeline(adapter, ctx.wallet_service)
-            result   = pipeline.sync(course_ids=[str(c) for c in course_ids] if course_ids else None)
-            ctx.wallet_service.grant_store.record_memory_access(
-                user_id=ctx.wallet_service.owner_user_id,
-                client_id="canvas-lms",
-            )
-            ctx.wallet_service.log_access(
-                app_id="canvas-lms",
-                action="sync",
-                details=f"saved:{result.saved},skipped:{result.skipped},errors:{len(result.errors)}",
-            )
-            ctx.send_json(200, {"status": "ok", "mode": "rules", "sync": result.to_dict()})
+        from backend.agents import LMSAgent
+        agent  = LMSAgent()
+        result = agent.sync(
+            adapter,
+            ctx.memory_service,
+            course_ids=[str(c) for c in course_ids] if course_ids else None,
+        )
+        # Record access
+        ctx.grant_store.record_memory_access(
+            user_id=ctx.owner_user_id,
+            client_id="canvas-lms",
+        )
+        ctx.memory_service.store.log_access(
+            learner_id=ctx.memory_service.learner_id,
+            app_id="canvas-agent",
+            action="sync",
+            details=(
+                f"saved:{result.saved},"
+                f"skipped:{result.skipped},"
+                f"courses:{len(result.course_ids)}"
+            ),
+        )
+        ctx.send_json(200, {"status": "ok", "sync": result.to_dict()})
     except CanvasError as exc:
         ctx.send_json(502, {"error": f"Canvas API error: {exc}"})
+    except Exception as exc:
+        ctx.send_json(500, {"error": str(exc)})

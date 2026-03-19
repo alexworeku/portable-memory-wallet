@@ -1,5 +1,7 @@
 from __future__ import annotations
+
 import json
+import threading
 from . import RequestContext, Router
 from backend import createai_client
 
@@ -14,19 +16,21 @@ MCP_TOOLS = [
     {
         "type": "function",
         "function": {
-            "name": "get_learner_memories",
-            "description": "Retrieve the learner's stored memories from a specific bucket in their Portable Memory Wallet.",
+            "name": "get_learner_context",
+            "description": "Get the learner's memory context for a specific domain",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "bucket": {
+                    "domain": {
                         "type": "string",
-                        "description": "Memory bucket name",
-                        "enum": ["profile", "goals", "progress", "performance", "knowledge_gaps", "mastery", "preferences", "schedule"],
+                        "enum": ["academic", "career", "profile", "goals", "interactions"],
                     },
-                    "limit": {"type": "integer", "description": "Max memories to return (default 5)"},
+                    "query": {
+                        "type": "string",
+                        "description": "Optional topic to search for",
+                    },
                 },
-                "required": ["bucket"],
+                "required": ["domain"],
             },
             "strict": True,
         },
@@ -35,21 +39,22 @@ MCP_TOOLS = [
         "type": "function",
         "function": {
             "name": "save_learner_memory",
-            "description": "Save a new memory in the learner's Portable Memory Wallet.",
+            "description": "Save a new memory record",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "bucket": {
+                    "domain": {
                         "type": "string",
-                        "description": "Memory bucket name",
-                        "enum": ["profile", "goals", "progress", "performance", "knowledge_gaps", "mastery", "preferences", "schedule"],
+                        "enum": ["academic", "career", "profile", "goals", "interactions"],
                     },
-                    "text": {"type": "string", "description": "The memory text to save"},
-                    "title": {"type": "string", "description": "Short label (optional)"},
+                    "schema_type": {"type": "string"},
+                    "title":       {"type": "string"},
+                    "summary":     {"type": "string"},
+                    "structured":  {"type": "object"},
                 },
-                "required": ["bucket", "text"],
+                "required": ["domain", "schema_type", "title", "summary"],
             },
-            "strict": True,
+            "strict": False,
         },
     },
 ]
@@ -57,9 +62,8 @@ MCP_TOOLS = [
 
 def _resolve_tool_calls(raw_result: dict) -> list[dict]:
     """
-    CreateAI may return tool calls in the `response` text field as a JSON array,
-    or in a dedicated `tool_calls` / `toolCalls` field.
-    Returns a normalized list of {fn_name, fn_args} dicts.
+    Normalize tool calls from the LLM response.
+    Returns a list of {name, args} dicts.
     """
     raw = (
         raw_result.get("tool_calls")
@@ -92,44 +96,107 @@ def _resolve_tool_calls(raw_result: dict) -> list[dict]:
     for tc in calls:
         fn_field = tc.get("function")
         if isinstance(fn_field, str):
-            fn_name = fn_field
+            fn_name    = fn_field
             fn_args_raw = tc.get("arguments") or "{}"
         elif isinstance(fn_field, dict):
-            fn_name = fn_field.get("name", "")
+            fn_name    = fn_field.get("name", "")
             fn_args_raw = fn_field.get("arguments") or tc.get("arguments") or "{}"
         else:
-            fn_name = tc.get("name", "")
+            fn_name    = tc.get("name", "")
             fn_args_raw = tc.get("arguments") or "{}"
         fn_args = json.loads(fn_args_raw) if isinstance(fn_args_raw, str) else fn_args_raw
         result.append({"name": fn_name, "args": fn_args})
     return result
 
 
-def _execute_tool(name: str, args: dict, wallet_service) -> dict:
-    if name == "get_learner_memories":
-        bucket = args.get("bucket", "")
-        limit = min(int(args.get("limit") or 5), 20)
-        rows = wallet_service.list_latest_memory(bucket=bucket, limit=limit)
-        wallet_service.log_access(
-            app_id="ai-assistant",
-            action="read",
-            bucket_slug=bucket,
-            details=f"count:{len(rows)}",
-        )
-        return {"memories": rows}
+def _execute_tool(name: str, args: dict, ctx: RequestContext) -> dict:
+    if name == "get_learner_context":
+        domain = str(args.get("domain", "academic"))
+        query  = str(args.get("query", "")).strip() or None
+        try:
+            if domain == "academic":
+                result = ctx.context_service.get_study_context()
+            elif domain == "career":
+                result = ctx.context_service.get_career_context()
+            elif domain == "profile":
+                profile = ctx.memory_service.get_profile()
+                result = {"profile": profile, "context_text": ""}
+            elif domain == "goals":
+                records = ctx.memory_service.list_records(domain="goals", limit=20)
+                result = {"goals": records, "context_text": ""}
+            elif domain == "interactions":
+                records = ctx.memory_service.list_records(domain="interactions", limit=10)
+                result = {"interactions": records, "context_text": ""}
+            else:
+                records = ctx.memory_service.list_records(domain=domain, limit=20)
+                result = {"records": records, "context_text": ""}
+
+            if query:
+                search_results = ctx.memory_service.search(query=query, domain=domain, limit=10)
+                result["search_results"] = search_results
+
+            return result
+        except Exception as exc:
+            return {"error": str(exc)}
+
     if name == "save_learner_memory":
-        bucket = args.get("bucket", "")
-        text = args.get("text", "")
-        title = args.get("title") or None
-        obj = wallet_service.put_text_object(bucket=bucket, text=text, title=title, source="ai-assistant")
-        wallet_service.log_access(
-            app_id="ai-assistant",
-            action="write",
-            bucket_slug=bucket,
-            memory_key=str(obj.get("key") or ""),
-        )
-        return {"saved": True, "object": obj}
+        domain      = str(args.get("domain", "interactions"))
+        schema_type = str(args.get("schema_type", "agent_observation"))
+        title       = str(args.get("title", ""))
+        summary     = str(args.get("summary", ""))
+        structured  = args.get("structured") or {}
+        if not isinstance(structured, dict):
+            structured = {}
+        try:
+            record = ctx.memory_service.create_record(
+                domain=domain,
+                schema_type=schema_type,
+                source="ai-assistant",
+                title=title,
+                structured=structured,
+                summary=summary,
+            )
+            return {"saved": True, "record_id": record.get("id", "")}
+        except Exception as exc:
+            return {"error": str(exc)}
+
     return {"error": f"Unknown tool: {name}"}
+
+
+def _bg_infer(
+    user_message: str,
+    assistant_response: str,
+    session_id: str | None,
+    existing_context: str,
+    memory_service,
+) -> None:
+    """Background thread: infer memory records from the completed chat exchange."""
+    try:
+        from backend.agents import InteractionAgent
+        agent = InteractionAgent()
+        records = agent.infer_from_chat(
+            user_message=user_message,
+            assistant_response=assistant_response,
+            session_id=session_id,
+            existing_context=existing_context,
+        )
+        for rec in records:
+            try:
+                memory_service.upsert_record(
+                    domain=rec.domain,
+                    schema_type=rec.schema_type,
+                    source="chat",
+                    source_id=rec.source_id,
+                    title=rec.title,
+                    structured=rec.structured,
+                    summary=rec.summary,
+                    tags=rec.tags,
+                    confidence=rec.confidence,
+                )
+            except Exception:
+                pass
+    except Exception:
+        pass
 
 
 def handle_chat(ctx: RequestContext) -> None:
@@ -139,8 +206,8 @@ def handle_chat(ctx: RequestContext) -> None:
         ctx.send_json(400, {"error": "message is required"})
         return
 
-    history_raw = body.get("history") or []
-    history = [
+    history_raw    = body.get("history") or []
+    history        = [
         {"query": h["query"], "response": h["response"]}
         for h in history_raw
         if h.get("query") and h.get("response")
@@ -158,29 +225,10 @@ def handle_chat(ctx: RequestContext) -> None:
     try:
         # ── Memory context injection ─────────────────────────────
         memory_context = ""
-        memory_used: list[dict] = []
-        if use_memory:
+        if use_memory and ctx.context_service is not None:
             sse("status", {"text": "Looking through your learning history\u2026"})
             try:
-                fetched = ctx.wallet_service.fetch_context(query=message, limit=8)
-                snapshot = fetched.get("snapshot") or {}
-                relevant = fetched.get("relevant_memories") or []
-                all_mems: list[dict] = list(relevant)
-                for v in snapshot.values():
-                    if v and isinstance(v, dict):
-                        all_mems.append(v)
-                lines = []
-                for m in all_mems[:12]:
-                    text = (m.get("plain_text") or m.get("short_summary") or "").strip()
-                    bucket = m.get("memory_type", "")
-                    if text:
-                        lines.append(f"[{bucket}] {text[:400]}")
-                        memory_used.append({"bucket": bucket, "text": text[:200]})
-                if lines:
-                    memory_context = (
-                        "LEARNER MEMORY CONTEXT (use this to personalize your response):\n"
-                        + "\n".join(lines)
-                    )
+                memory_context = ctx.context_service.get_context_for_chat(query=message)
             except Exception:
                 sse("status", {"text": "Memory context unavailable, continuing without it\u2026"})
 
@@ -194,16 +242,22 @@ def handle_chat(ctx: RequestContext) -> None:
             "You already have all the memory you are going to get — do NOT say you will 'check', "
             "'retrieve', 'look up', or 'fetch' any information.\n"
             "- If the memory context below contains relevant information, use it directly in your answer.\n"
-            "- If the memory context does NOT contain the information needed to answer (e.g. no knowledge gaps, "
-            "no progress data, no goals recorded), tell the user plainly: "
-            "'I don't have that information in your memory portfolio yet.' "
+            "- If the memory context does NOT contain the information needed to answer, tell the user plainly: "
+            "'I don\u2019t have that information in your memory portfolio yet.' "
             "Then suggest they add it manually or sync Canvas if applicable.\n"
-            "- Never pretend you can go retrieve data. You either have it or you don't."
+            "- Never pretend you can go retrieve data. You either have it or you don\u2019t."
         )
         if memory_context:
-            system_prompt += f"\n\n{memory_context}"
+            system_prompt += (
+                "\n\nLEARNER MEMORY CONTEXT (use this to personalize your response):\n"
+                + memory_context
+            )
         else:
-            system_prompt += "\n\nNo learner memory is currently stored. If the user asks about their progress, goals, or knowledge gaps, tell them you don't have that information yet."
+            system_prompt += (
+                "\n\nNo learner memory is currently stored. "
+                "If the user asks about their progress, goals, or knowledge gaps, "
+                "tell them you don\u2019t have that information yet."
+            )
 
         # ── First LLM call ───────────────────────────────────────
         sse("status", {"text": "Thinking\u2026"})
@@ -224,19 +278,22 @@ def handle_chat(ctx: RequestContext) -> None:
             for tc in tool_calls:
                 sse("tool_call", {"name": tc["name"], "args": tc["args"]})
                 try:
-                    tool_result = _execute_tool(tc["name"], tc["args"], ctx.wallet_service)
+                    tool_result = _execute_tool(tc["name"], tc["args"], ctx)
                 except Exception as te:
                     tool_result = {"error": str(te)}
 
                 tool_lines.append(f"\n[{tc['name']} result]")
-                if "memories" in tool_result:
-                    for m in (tool_result["memories"] or []):
-                        txt = (m.get("plain_text") or m.get("short_summary") or "").strip()
-                        bkt = m.get("memory_type", "")
-                        if txt:
-                            tool_lines.append(f"  [{bkt}] {txt[:400]}")
+                context_text = tool_result.get("context_text", "")
+                if context_text:
+                    tool_lines.append(f"  {context_text[:1000]}")
+                elif "records" in tool_result:
+                    for r in (tool_result["records"] or [])[:5]:
+                        summary = (r.get("summary") or "").strip()
+                        domain  = r.get("domain", "")
+                        if summary:
+                            tool_lines.append(f"  [{domain}] {summary[:300]}")
                 elif "saved" in tool_result:
-                    tool_lines.append(f"  Saved: {tool_result.get('object', {}).get('key', '')}")
+                    tool_lines.append(f"  Saved record: {tool_result.get('record_id', '')}")
                 else:
                     tool_lines.append(f"  {json.dumps(tool_result)[:300]}")
 
@@ -264,11 +321,25 @@ def handle_chat(ctx: RequestContext) -> None:
             or str(result)
         )
         sse("response", {
-            "text": response_text,
-            "memory_used": memory_used,
+            "text":  response_text,
             "model": f"{model_provider}/{model_name}",
         })
         sse("done", {})
+
+        # ── Background inference ─────────────────────────────────
+        if use_memory and ctx.memory_service is not None:
+            t = threading.Thread(
+                target=_bg_infer,
+                args=(
+                    message,
+                    response_text,
+                    session_id,
+                    memory_context,
+                    ctx.memory_service,
+                ),
+                daemon=True,
+            )
+            t.start()
 
     except Exception as exc:
         sse("error", {"message": str(exc)})

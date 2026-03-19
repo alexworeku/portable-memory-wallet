@@ -18,8 +18,8 @@ class Route:
     _regex: re.Pattern = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
-        escaped = re.escape(self.pattern)
-        param_re = re.sub(r"\\\{(\w+)\\\}", r"(?P<\1>[^/]+)", escaped)
+        escaped   = re.escape(self.pattern)
+        param_re  = re.sub(r"\\\{(\w+)\\\}", r"(?P<\1>[^/]+)", escaped)
         self._regex = re.compile(f"^{param_re}$")
 
     def match(self, path: str) -> dict[str, str] | None:
@@ -55,8 +55,15 @@ class RequestContext:
     _handler: Any           # The PMWUIHandler instance (for wfile access)
     path: str
     raw_query: str
-    wallet_service: Any
-    oauth_store: Any
+    # Core services
+    memory_service: Any  = field(default=None)
+    context_service: Any = field(default=None)
+    grant_store: Any     = field(default=None)
+    owner_user_id: str   = field(default="")
+    # Legacy — kept so oauth.py continues to work
+    wallet_service: Any  = field(default=None)
+    oauth_store: Any     = field(default=None)
+    # Path params populated by router
     path_params: dict[str, str] = field(default_factory=dict)
     _body: dict[str, Any] | None = field(default=None, init=False, repr=False)
 
@@ -78,7 +85,7 @@ class RequestContext:
             if length <= 0:
                 self._body = {}
             else:
-                raw = self._handler.rfile.read(length).decode("utf-8")
+                raw     = self._handler.rfile.read(length).decode("utf-8")
                 decoded = json.loads(raw)
                 self._body = decoded if isinstance(decoded, dict) else {}
         return self._body
@@ -110,6 +117,6 @@ class RequestContext:
             pass
 
     def base_url(self) -> str:
-        host = self._handler.headers.get("Host") or "localhost:8090"
+        host   = self._handler.headers.get("Host") or "localhost:8090"
         scheme = "https" if self._handler.headers.get("X-Forwarded-Proto") == "https" else "http"
         return f"{scheme}://{host}"

@@ -137,6 +137,23 @@ class CanvasAdapter:
     def get_files(self, course_id: str | int) -> list[dict]:
         return self._get(f"/courses/{course_id}/files")
 
+    def get_syllabus(self, course_id: str | int) -> dict:
+        """Fetch course details including the syllabus body."""
+        return self._get_one(
+            f"/courses/{course_id}",
+            params={"include[]": ["syllabus_body", "total_scores"]},
+        )
+
+    def get_submission_summary(self, course_id: str | int) -> list[dict]:
+        """Fetch all submissions for the authenticated user including comments."""
+        return self._get(
+            f"/courses/{course_id}/students/submissions",
+            params={
+                "student_ids[]": "self",
+                "include[]": ["assignment", "submission_comments", "rubric_assessment"],
+            },
+        )
+
 
 def _parse_next_link(link_header: str) -> str | None:
     """Parse Canvas pagination Link header and return the 'next' URL if present."""
