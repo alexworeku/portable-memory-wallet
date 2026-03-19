@@ -17,6 +17,7 @@ from backend.routes.wallet import _register as register_wallet
 from backend.routes.oauth import _register as register_oauth
 from backend.routes.canvas import _register as register_canvas
 from backend.routes.chat import _register as register_chat
+from backend.routes.agents import _register as register_agents
 
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
@@ -27,6 +28,7 @@ register_wallet(_router)
 register_oauth(_router)
 register_canvas(_router)
 register_chat(_router)
+register_agents(_router)
 
 
 class PMWUIHandler(SimpleHTTPRequestHandler):
