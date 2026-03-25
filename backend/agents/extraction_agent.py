@@ -55,7 +55,7 @@ Signal schema:
   "evidence": "<exact quote from the user message that supports this, or null>",
   "confidence": <float 0.6 to 1.0 — do not include signals below 0.6>,
   "durability": one of: persistent | long | medium,
-  "source": "chat_session"
+  "source": "ask_anything"
 }
 
 Return ONLY a valid JSON array. Return [] if nothing is worth saving.

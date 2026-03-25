@@ -137,12 +137,12 @@ def _extract_and_curate(learner_id: str, user_message: str,
         db.execute(
             """
             INSERT INTO signal_queue (learner_id, source_event, source_content, source_metadata)
-            VALUES (%s, 'chat_session', %s, %s::jsonb)
+            VALUES (%s, 'ask_anything', %s, %s::jsonb)
             """,
             (
                 learner_id,
                 f"user: {user_message}\nassistant: {assistant_response}",
-                json.dumps({"session_id": session_id or ""}),
+                json.dumps({"session_id": session_id or "", "app": "Ask Anything"}),
             ),
         )
         # Immediately process the queue so memory updates are visible quickly

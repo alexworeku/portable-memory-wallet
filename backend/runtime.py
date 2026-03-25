@@ -56,8 +56,8 @@ def _seed_default_grant() -> None:
     from backend.grant_store import upsert_grant
     upsert_grant(
         user_id=get_runtime().owner_user_id,
-        client_id="ai-assistant",
-        app_name="AI Study Buddy",
+        client_id="ask_anything",
+        app_name="Ask Anything",
         scopes=["mcp:memory:read", "mcp:memory:write", "mcp:resources:read", "mcp:performance:read"],
         enabled=True,
     )

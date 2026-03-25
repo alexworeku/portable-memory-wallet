@@ -482,6 +482,41 @@ body {
   line-height: 1.4;
 }
 
+/* ── Memory sub-tabs ───────────────────────────────────────*/
+.mem-tabs {
+  display: flex;
+  gap: 2px;
+  padding: 8px 24px 0;
+  border-bottom: 1px solid var(--border-tertiary);
+  flex-shrink: 0;
+}
+
+.mem-tab {
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: var(--text-tertiary);
+  font-size: 13px;
+  font-family: var(--font);
+  padding: 6px 12px 8px;
+  cursor: pointer;
+  transition: color 0.15s;
+  margin-bottom: -1px;
+}
+
+.mem-tab:hover { color: var(--text-secondary); }
+
+.mem-tab.active {
+  color: var(--text-primary);
+  border-bottom-color: var(--accent);
+}
+
+/* ── Source label ──────────────────────────────────────────*/
+.source-label {
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
 /* ── Memory filter chips ───────────────────────────────────*/
 .filter-chips {
   display: flex;

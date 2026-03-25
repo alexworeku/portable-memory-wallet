@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Learner Link</title>
+  <title>PMW</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -13,8 +13,8 @@
   <!-- ── Sidebar ──────────────────────────────── -->
   <div class="sidebar">
     <div class="logo">
-      Learner Link
-      <span id="logo-sub">Learning portfolio</span>
+      PMW
+      <span id="logo-sub">Portable Memory Wallet</span>
     </div>
 
     <div class="nav-item active" data-view="chat">
@@ -43,15 +43,6 @@
         <circle cx="8" cy="8" r="6"/><path d="M8 5v3l2 1.5"/>
       </svg>
       My memory
-    </div>
-    <div class="nav-item" data-view="apps">
-      <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
-        <circle cx="5" cy="8" r="2"/>
-        <circle cx="11" cy="5" r="2"/>
-        <circle cx="11" cy="11" r="2"/>
-        <path d="M7 7.2l2-1.4M7 8.8l2 1.4"/>
-      </svg>
-      Connected apps
     </div>
 
     <div class="sync-status" id="sync-status-bar" style="display:none">
@@ -120,18 +111,12 @@
           <button class="icon-btn icon-btn-danger" onclick="clearAllMemory()" title="Clear all memory">Clear all</button>
         </div>
       </div>
+      <!-- Sub-tabs -->
+      <div class="mem-tabs">
+        <button class="mem-tab active" id="tab-signals" onclick="switchMemTab('signals')">Signals</button>
+        <button class="mem-tab" id="tab-apps" onclick="switchMemTab('apps')">Connected apps</button>
+      </div>
       <div class="content-pad" id="memory-content">
-        <div class="loading-block"></div>
-      </div>
-    </div>
-
-    <!-- CONNECTED APPS -->
-    <div class="view" id="view-apps">
-      <div class="topbar">
-        <span class="topbar-title">Connected apps</span>
-        <span class="badge badge-neutral" id="apps-badge">—</span>
-      </div>
-      <div class="content-pad" id="apps-content">
         <div class="loading-block"></div>
       </div>
     </div>

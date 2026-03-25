@@ -17,7 +17,7 @@ async function api(path, opts = {}) {
 /* ─────────────────────────────────────────────────────────
    Nav / routing
 ───────────────────────────────────────────────────────── */
-const VIEWS = ['chat', 'dashboard', 'courses', 'memory', 'apps'];
+const VIEWS = ['chat', 'dashboard', 'courses', 'memory'];
 
 function switchView(name) {
   VIEWS.forEach(v => {
@@ -29,15 +29,22 @@ function switchView(name) {
 
   if (name === 'dashboard' && !_dashLoaded) loadDashboard();
   if (name === 'courses'   && !_coursesLoaded) loadCourses();
-  if (name === 'memory')   loadMemory();   // always reload to show latest signals
-  if (name === 'apps'      && !_appsLoaded)    loadApps();
+  if (name === 'memory')   loadMemory();
 }
 
 let _dashLoaded    = false;
 let _coursesLoaded = false;
 let _memoryLoaded  = false;
-let _appsLoaded    = false;
-let _courses       = [];   // cached course list
+let _memTab        = 'signals';  // 'signals' | 'apps'
+let _courses       = [];
+
+function switchMemTab(tab) {
+  _memTab = tab;
+  document.getElementById('tab-signals')?.classList.toggle('active', tab === 'signals');
+  document.getElementById('tab-apps')?.classList.toggle('active', tab === 'apps');
+  if (tab === 'signals') renderMemory(_allMemory);
+  if (tab === 'apps')    renderApps();
+}
 
 /* ─────────────────────────────────────────────────────────
    Helpers
@@ -71,6 +78,22 @@ function daysPill(iso) {
   if (d <= 3)  return `<span class="days-pill urgent">${d}d</span>`;
   if (d <= 7)  return `<span class="days-pill soon">${d}d</span>`;
   return `<span class="days-pill later">${d}d</span>`;
+}
+
+const _SOURCE_LABELS = {
+  'ask_anything':       'Ask Anything',
+  'chat_session':       'Ask Anything',
+  'canvas_sync':        'Canvas Sync',
+  'canvas':             'Canvas',
+  'quiz_result':        'Quiz',
+  'instructor_feedback':'Instructor',
+  'interaction_agent':  'Ask Anything',
+  'external_agent':     'External',
+  'manual':             'Manual',
+};
+
+function sourceLabel(src) {
+  return _SOURCE_LABELS[src] || src || 'Unknown';
 }
 
 function sigClass(type) {
@@ -144,8 +167,9 @@ let _memFilter = '';
 
 async function loadMemory() {
   _memoryLoaded = true;
-  const el = document.getElementById('memory-content');
+  if (_memTab === 'apps') { renderApps(); return; }
 
+  const el = document.getElementById('memory-content');
   let records = [];
   try {
     records = await api('/api/memory/records?status=active&limit=200').then(r => r.records || []);
@@ -206,7 +230,7 @@ function renderMemory(records) {
         <div class="signal-content">${r.content}</div>
         <div class="signal-footer">
           <div class="conf-bar"><div class="conf-fill ${confClass(conf)}" style="width:${pct}%"></div></div>
-          <span class="signal-meta">${pct}% confidence · ${r.source || 'manual'} · ${age}</span>
+          <span class="signal-meta">${pct}% confidence · <span class="source-label">${sourceLabel(r.source)}</span> · ${age}</span>
         </div>
       </div>
     `;
@@ -257,12 +281,11 @@ async function clearAllMemory() {
 }
 
 /* ─────────────────────────────────────────────────────────
-   APPS
+   CONNECTED APPS (rendered inside memory-content)
 ───────────────────────────────────────────────────────── */
-async function loadApps() {
-  _appsLoaded = true;
-  const el = document.getElementById('apps-content');
-  const badge = document.getElementById('apps-badge');
+async function renderApps() {
+  const el = document.getElementById('memory-content');
+  el.innerHTML = '<div class="loading-block"></div>';
 
   let grants = [];
   try {
@@ -271,12 +294,8 @@ async function loadApps() {
     el.innerHTML = e(err.message); return;
   }
 
-  if (badge) badge.textContent = `${grants.length} connected`;
-
   if (!grants.length) {
-    el.innerHTML = `
-      <div class="callout">No connected apps yet. Apps that connect via the MCP server will appear here.</div>
-    `;
+    el.innerHTML = `<div class="callout">No connected apps yet. Apps that connect via the MCP server will appear here.</div>`;
     return;
   }
 
@@ -307,8 +326,8 @@ async function loadApps() {
       ${rows}
     </div>
     <div class="callout">
-      Connected apps can only read or write the signal types you've granted.
-      No app sees raw Canvas content — only processed signals. You can revoke access at any time.
+      Each app can only read or write the signal types you've granted.
+      You can revoke access at any time.
     </div>
   `;
 }
@@ -454,16 +473,14 @@ async function sendChat() {
 
     chatHistory.push({ role: 'assistant', content: reply });
 
-    // Show memory live badge, then refresh memory view after extraction completes
-    const liveBadge = document.getElementById('memory-live-badge');
-    if (liveBadge) liveBadge.style.display = '';
+    // Refresh memory view once after extraction completes (only if memory tab is open)
     setTimeout(() => {
-      // Re-load memory view so new signals are visible
       _memoryLoaded = false;
-      if (document.getElementById('view-memory')?.classList.contains('active')) {
+      const memView = document.getElementById('view-memory');
+      if (memView?.classList.contains('active') && _memTab === 'signals') {
         loadMemory();
       }
-    }, 6000);  // extraction agent runs in ~5s background thread
+    }, 6000);
 
   } catch (err) {
     bubble.classList.remove('streaming');
@@ -503,6 +520,7 @@ function formatReply(text) {
 document.addEventListener('DOMContentLoaded', () => {
   // Expose globals for inline handlers
   window.switchView      = switchView;
+  window.switchMemTab    = switchMemTab;
   window.filterMemory    = filterMemory;
   window.refreshMemory   = refreshMemory;
   window.deleteSignal    = deleteSignal;
@@ -523,9 +541,6 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('chat-input')?.addEventListener('keydown', ev => {
     if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); sendChat(); }
   });
-
-  // Pre-register refreshMemory globally
-  window.refreshMemory = refreshMemory;
 
   // Start on chat view
   switchView('chat');
