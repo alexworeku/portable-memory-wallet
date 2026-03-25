@@ -1,717 +1,532 @@
-/* ===================================================================
-   Study Intelligence — Frontend SPA
-   =================================================================== */
-
 'use strict';
 
-/* ── State ──────────────────────────────────────────────────────────*/
-const state = {
-  view: 'dashboard',
-  records: [],
-  courses: [],
-  gaps: [],
-  deadlines: [],
-  mastery: [],
-  selectedCourse: null,
-  syncing: false,
-  lastSync: null,
-};
-
-/* ── API helper ─────────────────────────────────────────────────────*/
+/* ─────────────────────────────────────────────────────────
+   API helper
+───────────────────────────────────────────────────────── */
 async function api(path, opts = {}) {
-  const options = {
-    headers: { 'Content-Type': 'application/json' },
-    ...opts,
-  };
-  if (opts.body && typeof opts.body === 'object') {
-    options.body = JSON.stringify(opts.body);
-  }
+  const options = { headers: { 'Content-Type': 'application/json' }, ...opts };
+  if (opts.body && typeof opts.body === 'object') options.body = JSON.stringify(opts.body);
   const res = await fetch(path, options);
   if (!res.ok) {
     const text = await res.text().catch(() => '');
-    throw new Error(`API ${res.status}: ${path} — ${text.slice(0, 200)}`);
+    throw new Error(`${res.status} — ${text.slice(0, 200)}`);
   }
   return res.json();
 }
 
-/* ── Router ─────────────────────────────────────────────────────────*/
-function switchView(view, payload = {}) {
-  state.view = view;
-  Object.assign(state, payload);
-  // Update active nav
-  document.querySelectorAll('[data-view]').forEach(el => {
-    el.classList.toggle('active', el.dataset.view === view);
+/* ─────────────────────────────────────────────────────────
+   Nav / routing
+───────────────────────────────────────────────────────── */
+const VIEWS = ['chat', 'dashboard', 'courses', 'memory', 'apps'];
+
+function switchView(name) {
+  VIEWS.forEach(v => {
+    document.getElementById('view-' + v)?.classList.toggle('active', v === name);
   });
-  render();
+  document.querySelectorAll('.nav-item[data-view]').forEach(el =>
+    el.classList.toggle('active', el.dataset.view === name)
+  );
+
+  if (name === 'dashboard' && !_dashLoaded) loadDashboard();
+  if (name === 'courses'   && !_coursesLoaded) loadCourses();
+  if (name === 'memory')   loadMemory();   // always reload to show latest signals
+  if (name === 'apps'      && !_appsLoaded)    loadApps();
 }
 
-async function render() {
-  switch (state.view) {
-    case 'dashboard': await renderDashboard(); break;
-    case 'academic':  await renderAcademic();  break;
-    case 'study':     await renderStudy();     break;
-    case 'career':    await renderCareer();    break;
-    case 'profile':   await renderProfile();   break;
-    default:          await renderDashboard();
+let _dashLoaded    = false;
+let _coursesLoaded = false;
+let _memoryLoaded  = false;
+let _appsLoaded    = false;
+let _courses       = [];   // cached course list
+
+/* ─────────────────────────────────────────────────────────
+   Helpers
+───────────────────────────────────────────────────────── */
+function daysUntil(iso) {
+  if (!iso) return null;
+  return Math.ceil((new Date(iso) - Date.now()) / 86400000);
+}
+
+function fmtDate(iso) {
+  if (!iso) return '';
+  return new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
+function fmtAgo(iso) {
+  if (!iso) return '';
+  const diff = Date.now() - new Date(iso);
+  const m = Math.floor(diff / 60000);
+  if (m < 2)  return 'just now';
+  if (m < 60) return `${m} min ago`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h ago`;
+  return `${Math.floor(h / 24)}d ago`;
+}
+
+function daysPill(iso) {
+  const d = daysUntil(iso);
+  if (d === null) return `<span class="days-pill later">${fmtDate(iso)}</span>`;
+  if (d < 0)   return `<span class="days-pill urgent">Overdue</span>`;
+  if (d === 0) return `<span class="days-pill urgent">Today</span>`;
+  if (d <= 3)  return `<span class="days-pill urgent">${d}d</span>`;
+  if (d <= 7)  return `<span class="days-pill soon">${d}d</span>`;
+  return `<span class="days-pill later">${d}d</span>`;
+}
+
+function sigClass(type) {
+  const map = {
+    mastery: 'sig-mastery', gap: 'sig-gap', goal: 'sig-goal',
+    preference: 'sig-pref', observation: 'sig-obs',
+    behavior: 'sig-behavior', feedback: 'sig-feedback', fact: 'sig-fact',
+  };
+  return map[type] || 'sig-fact';
+}
+
+function confClass(c) {
+  if (!c) return 'conf-low';
+  return c >= 0.75 ? 'conf-high' : c >= 0.5 ? 'conf-mid' : 'conf-low';
+}
+
+function e(msg) {
+  return `<div class="error-msg">${msg}</div>`;
+}
+
+/* ─────────────────────────────────────────────────────────
+   DASHBOARD — coming soon
+───────────────────────────────────────────────────────── */
+function loadDashboard() {
+  _dashLoaded = true;
+  const el = document.getElementById('dash-content');
+  const badge = document.getElementById('dash-week-badge');
+  if (badge) badge.textContent = 'Coming soon';
+  el.innerHTML = `
+    <div class="coming-soon">
+      <div class="coming-soon-icon">
+        <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="1.5" width="48" height="48">
+          <rect x="4" y="4" width="18" height="18" rx="3"/>
+          <rect x="26" y="4" width="18" height="18" rx="3"/>
+          <rect x="4" y="26" width="18" height="18" rx="3"/>
+          <rect x="26" y="26" width="18" height="18" rx="3"/>
+        </svg>
+      </div>
+      <div class="coming-soon-title">Dashboard coming soon</div>
+      <div class="coming-soon-sub">Visualise your learning progress, knowledge health, and upcoming deadlines — once Canvas sync is configured.</div>
+    </div>
+  `;
+}
+
+/* ─────────────────────────────────────────────────────────
+   COURSES — coming soon
+───────────────────────────────────────────────────────── */
+function loadCourses() {
+  _coursesLoaded = true;
+  const el = document.getElementById('courses-content');
+  const badge = document.getElementById('courses-badge');
+  if (badge) badge.textContent = 'Coming soon';
+  el.innerHTML = `
+    <div class="coming-soon">
+      <div class="coming-soon-icon">
+        <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="1.5" width="48" height="48">
+          <path d="M6 10l18-6 18 6v24l-18 6-18-6z"/><path d="M24 4v28"/>
+        </svg>
+      </div>
+      <div class="coming-soon-title">Courses coming soon</div>
+      <div class="coming-soon-sub">Connect your Canvas account to see your courses, assignments, grades, and materials — all searchable through the chat.</div>
+    </div>
+  `;
+}
+
+/* ─────────────────────────────────────────────────────────
+   MEMORY
+───────────────────────────────────────────────────────── */
+let _allMemory = [];
+let _memFilter = '';
+
+async function loadMemory() {
+  _memoryLoaded = true;
+  const el = document.getElementById('memory-content');
+
+  let records = [];
+  try {
+    records = await api('/api/memory/records?status=active&limit=200').then(r => r.records || []);
+  } catch (err) {
+    el.innerHTML = e(err.message); return;
+  }
+
+  _allMemory = records;
+  renderMemory(records);
+}
+
+function renderMemory(records) {
+  const el = document.getElementById('memory-content');
+  const badgesEl = document.getElementById('memory-badges');
+
+  const gaps   = records.filter(r => r.signal_type === 'gap');
+  const flagged = gaps.filter(r => (r.confidence || 0) >= 0.7);
+
+  if (badgesEl) {
+    badgesEl.innerHTML = `
+      <span class="badge badge-neutral">${records.length} active signal${records.length !== 1 ? 's' : ''}</span>
+      ${flagged.length > 0 ? `<span class="badge badge-warn">${flagged.length} high-conf gap${flagged.length !== 1 ? 's' : ''}</span>` : ''}
+    `;
+  }
+
+  const types = ['gap', 'mastery', 'preference', 'fact', 'goal'];
+
+  const chips = `
+    <div class="filter-chips">
+      <button class="filter-chip badge badge-neutral ${_memFilter === '' ? 'active' : ''}"
+        onclick="filterMemory('')" style="cursor:pointer">All</button>
+      ${types.map(t => {
+        const cls = sigClass(t);
+        const count = records.filter(r => r.signal_type === t).length;
+        const activeStyle = _memFilter === t ? 'outline:2px solid currentColor;outline-offset:1px;' : '';
+        return `<button class="filter-chip sig-type ${cls}" onclick="filterMemory('${t}')" style="${activeStyle}cursor:pointer">${t}${count > 0 ? ` <span style="opacity:0.7">(${count})</span>` : ''}</button>`;
+      }).join('')}
+    </div>
+  `;
+
+  const filtered = _memFilter ? records.filter(r => r.signal_type === _memFilter) : records;
+
+  const items = filtered.map(r => {
+    const subj = r.subject || {};
+    const topic = subj.topic || r.content?.slice(0, 50) || '—';
+    const course = subj.course_ref || subj.domain || '';
+    const conf = r.confidence || 0;
+    const pct = Math.round(conf * 100);
+    const age = fmtAgo(r.updated_at);
+    return `
+      <div class="signal-item" id="sig-${r.id}">
+        <div class="signal-header">
+          <span class="sig-type ${sigClass(r.signal_type)}">${r.signal_type}</span>
+          <span class="signal-topic">${topic}</span>
+          ${course ? `<span class="signal-course">${course}</span>` : ''}
+          <button class="sig-delete-btn" onclick="deleteSignal('${r.id}')" title="Forget this">✕</button>
+        </div>
+        <div class="signal-content">${r.content}</div>
+        <div class="signal-footer">
+          <div class="conf-bar"><div class="conf-fill ${confClass(conf)}" style="width:${pct}%"></div></div>
+          <span class="signal-meta">${pct}% confidence · ${r.source || 'manual'} · ${age}</span>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  const emptyMsg = !records.length
+    ? 'No memory signals yet. Start chatting to build your knowledge profile.'
+    : 'No signals match this filter.';
+
+  el.innerHTML = `
+    ${chips}
+    <div class="card" style="padding:0 16px">
+      <div class="signal-list">${items || `<div class="empty-state">${emptyMsg}</div>`}</div>
+    </div>
+  `;
+}
+
+function filterMemory(type) {
+  _memFilter = type;
+  renderMemory(_allMemory);
+}
+
+function refreshMemory() {
+  _memoryLoaded = false;
+  loadMemory();
+}
+
+async function deleteSignal(id) {
+  try {
+    await api(`/api/memory/records/${id}`, { method: 'DELETE' });
+    // Remove from local cache and re-render
+    _allMemory = _allMemory.filter(r => r.id !== id);
+    renderMemory(_allMemory);
+  } catch (err) {
+    console.error('Delete signal failed:', err);
   }
 }
 
-/* ── Skeleton loading ───────────────────────────────────────────────*/
-function showSkeleton(count = 3) {
-  const content = document.getElementById('content');
-  content.innerHTML = Array.from({ length: count }, () => `
+async function clearAllMemory() {
+  if (!confirm('Permanently delete all memory signals? This cannot be undone.')) return;
+  try {
+    await api('/api/memory/records', { method: 'DELETE' });
+    _allMemory = [];
+    renderMemory([]);
+  } catch (err) {
+    console.error('Clear memory failed:', err);
+  }
+}
+
+/* ─────────────────────────────────────────────────────────
+   APPS
+───────────────────────────────────────────────────────── */
+async function loadApps() {
+  _appsLoaded = true;
+  const el = document.getElementById('apps-content');
+  const badge = document.getElementById('apps-badge');
+
+  let grants = [];
+  try {
+    grants = await api('/api/wallet/apps').then(r => r.apps || []);
+  } catch (err) {
+    el.innerHTML = e(err.message); return;
+  }
+
+  if (badge) badge.textContent = `${grants.length} connected`;
+
+  if (!grants.length) {
+    el.innerHTML = `
+      <div class="callout">No connected apps yet. Apps that connect via the MCP server will appear here.</div>
+    `;
+    return;
+  }
+
+  const rows = grants.map(g => {
+    const scopes = (g.scopes || []).map(s => `<span class="perm-tag">${s.replace('mcp:', '')}</span>`).join('');
+    const toggleId = `toggle-${g.client_id.replace(/\W/g, '_')}`;
+    return `
+      <div class="app-row">
+        <div class="app-info">
+          <div class="app-name">${g.app_name || g.client_id}</div>
+          <div class="app-perms">${scopes || '<span class="perm-tag">no scopes</span>'}</div>
+        </div>
+        <div class="toggle-row">
+          <span>${g.enabled ? 'Active' : 'Disabled'}</span>
+          <label class="toggle-switch">
+            <input id="${toggleId}" type="checkbox" ${g.enabled ? 'checked' : ''}
+              onchange="toggleApp('${g.client_id}', this)" />
+            <span class="toggle-track"></span>
+          </label>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  el.innerHTML = `
     <div class="card">
-      <div class="skeleton skeleton-line short mb-8"></div>
-      <div class="skeleton skeleton-line long mb-4"></div>
-      <div class="skeleton skeleton-line medium"></div>
+      <div class="card-title">Apps with memory access</div>
+      ${rows}
     </div>
-  `).join('');
-}
-
-/* ── Empty state ────────────────────────────────────────────────────*/
-function emptyState(icon, text, sub = '') {
-  return `
-    <div class="empty-state">
-      <div class="empty-state-icon">${icon}</div>
-      <div class="empty-state-text">${text}</div>
-      ${sub ? `<div class="empty-state-sub text-muted">${sub}</div>` : ''}
+    <div class="callout">
+      Connected apps can only read or write the signal types you've granted.
+      No app sees raw Canvas content — only processed signals. You can revoke access at any time.
     </div>
   `;
 }
 
-/* ── Date helpers ───────────────────────────────────────────────────*/
-function daysUntil(isoStr) {
-  if (!isoStr) return null;
-  const diff = new Date(isoStr) - new Date();
-  return Math.ceil(diff / (1000 * 60 * 60 * 24));
-}
-
-function formatDate(isoStr) {
-  if (!isoStr) return '';
-  const d = new Date(isoStr);
-  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-}
-
-function deadlineUrgency(isoStr) {
-  const days = daysUntil(isoStr);
-  if (days === null) return '';
-  if (days <= 3) return 'urgent';
-  if (days <= 7) return 'soon';
-  return '';
-}
-
-/* ── Badge helpers ──────────────────────────────────────────────────*/
-function domainBadge(domain) {
-  return `<span class="badge badge-${domain || 'manual'}">${domain || ''}</span>`;
-}
-
-function sourceBadge(source) {
-  return `<span class="source-badge">${source || 'manual'}</span>`;
-}
-
-function verifiedBadge(verified) {
-  return verified ? `<span class="verified-badge">Verified</span>` : '';
-}
-
-function confidenceBar(confidence) {
-  const pct = Math.round((confidence || 0) * 100);
-  return `
-    <div class="confidence-bar-wrap">
-      <div class="confidence-bar">
-        <div class="confidence-bar-fill" style="width:${pct}%"></div>
-      </div>
-      <span class="confidence-label">${pct}%</span>
-    </div>
-  `;
-}
-
-/* ── Breadcrumb helper ──────────────────────────────────────────────*/
-function setBreadcrumb(parts) {
-  const bc = document.getElementById('breadcrumb');
-  bc.innerHTML = parts.map((p, i) => {
-    if (i < parts.length - 1 && p.view) {
-      return `<span class="crumb-link" onclick="switchView('${p.view}')">${p.label}</span><span class="crumb-sep">›</span>`;
-    }
-    return `<span>${p.label || p}</span>`;
-  }).join('');
-}
-
-function setTopbarActions(html) {
-  document.getElementById('topbar-actions').innerHTML = html;
-}
-
-/* ===================================================================
-   DASHBOARD VIEW
-   =================================================================== */
-async function renderDashboard() {
-  setBreadcrumb(['Dashboard']);
-  setTopbarActions('');
-  showSkeleton(2);
-
-  let gaps = [], deadlines = [], mastery = [], enrollments = [];
+async function toggleApp(clientId, checkbox) {
   try {
-    [gaps, deadlines, mastery, enrollments] = await Promise.all([
-      api('/api/memory/gaps?resolved=false').then(r => r.records || []),
-      api('/api/memory/deadlines?days=7').then(r => r.records || []),
-      api('/api/memory/records?schema_type=concept_mastery&limit=10').then(r => r.records || []),
-      api('/api/memory/records?schema_type=course_enrollment&limit=20').then(r => r.records || []),
-    ]);
-    state.gaps = gaps;
-    state.deadlines = deadlines;
-    state.mastery = mastery;
-    state.courses = enrollments;
-  } catch (e) {
-    document.getElementById('content').innerHTML = `
-      <div class="card"><p class="text-danger">Failed to load dashboard: ${e.message}</p></div>
-    `;
-    return;
+    await api(`/api/wallet/apps/${clientId}`, { method: 'PATCH', body: { enabled: checkbox.checked } });
+    const label = checkbox.closest('.toggle-row')?.querySelector('span');
+    if (label) label.textContent = checkbox.checked ? 'Active' : 'Disabled';
+  } catch (err) {
+    checkbox.checked = !checkbox.checked;
+    console.error('Toggle failed:', err);
   }
-
-  const content = document.getElementById('content');
-  content.innerHTML = `
-    <div class="stats-row">
-      <div class="stat-card info">
-        <div class="stat-value">${enrollments.length}</div>
-        <div class="stat-label">Courses Enrolled</div>
-      </div>
-      <div class="stat-card danger">
-        <div class="stat-value">${gaps.length}</div>
-        <div class="stat-label">Active Gaps</div>
-      </div>
-      <div class="stat-card warning">
-        <div class="stat-value">${deadlines.length}</div>
-        <div class="stat-label">Due This Week</div>
-      </div>
-      <div class="stat-card success">
-        <div class="stat-value">${mastery.length}</div>
-        <div class="stat-label">Concepts Mastered</div>
-      </div>
-    </div>
-
-    <div class="two-col">
-      <div>
-        <div class="section-title">Needs Attention</div>
-        ${renderGapsSection(gaps, 5)}
-        ${renderDeadlinesSection(deadlines, 4)}
-      </div>
-      <div>
-        <div class="section-title">Recent Wins</div>
-        ${renderMasterySection(mastery, 6)}
-        <div class="mt-16">
-          <button class="btn btn-secondary btn-sm" onclick="switchView('profile')">
-            What your AI knows about you
-          </button>
-        </div>
-      </div>
-    </div>
-  `;
 }
 
-function renderGapsSection(gaps, limit) {
-  if (!gaps.length) return '';
-  const items = gaps.slice(0, limit).map(r => {
-    const s = r.structured || {};
-    return `
-      <div class="gap-card">
-        <div class="gap-topic">${s.topic || r.title || 'Unknown topic'}</div>
-        <div class="gap-meta">${s.course_name || ''} ${s.score_percentage != null ? '· ' + s.score_percentage + '%' : ''}</div>
-        ${s.evidence ? `<div class="gap-evidence">${s.evidence}</div>` : ''}
-      </div>
-    `;
-  }).join('');
-  return `
-    <div class="section-title" style="margin-top:8px">Knowledge Gaps</div>
-    ${items}
-    ${gaps.length > limit ? `<div class="text-sm text-muted mt-4">+${gaps.length - limit} more</div>` : ''}
-  `;
-}
-
-function renderDeadlinesSection(deadlines, limit) {
-  if (!deadlines.length) return '';
-  const items = deadlines.slice(0, limit).map(r => {
-    const s   = r.structured || {};
-    const urg = deadlineUrgency(r.valid_until || s.due_date);
-    const days = daysUntil(r.valid_until || s.due_date);
-    const dateLabel = days !== null
-      ? (days === 0 ? 'Today' : days < 0 ? 'Overdue' : `in ${days}d`)
-      : formatDate(s.due_date);
-    return `
-      <div class="deadline-card ${urg}">
-        <div>
-          <div class="deadline-name">${s.assignment_name || r.title}</div>
-          <div class="deadline-meta">${s.course_name || ''}</div>
-        </div>
-        <div class="deadline-date">${dateLabel}</div>
-      </div>
-    `;
-  }).join('');
-  return `
-    <div class="section-title" style="margin-top:12px">Upcoming Deadlines</div>
-    ${items}
-  `;
-}
-
-function renderMasterySection(mastery, limit) {
-  if (!mastery.length) {
-    return emptyState('🎓', 'No mastery recorded yet', 'Sync Canvas to pull in your grades');
-  }
-  return mastery.slice(0, limit).map(r => {
-    const s = r.structured || {};
-    return `
-      <div class="mastery-card">
-        <div class="mastery-concept">${s.concept || r.title}</div>
-        <div class="mastery-meta">${s.course_name || ''} ${s.score_percentage != null ? '· ' + s.score_percentage + '%' : ''}</div>
-      </div>
-    `;
-  }).join('');
-}
-
-/* ===================================================================
-   ACADEMIC VIEW
-   =================================================================== */
-async function renderAcademic() {
-  setBreadcrumb(['Academic']);
-  setTopbarActions('');
-  showSkeleton(3);
-
-  let enrollments = [], allGaps = [];
-  try {
-    [enrollments, allGaps] = await Promise.all([
-      api('/api/memory/records?schema_type=course_enrollment&limit=50').then(r => r.records || []),
-      api('/api/memory/gaps?resolved=false').then(r => r.records || []),
-    ]);
-    state.courses = enrollments;
-  } catch (e) {
-    document.getElementById('content').innerHTML = `
-      <div class="card"><p class="text-danger">Error: ${e.message}</p></div>
-    `;
-    return;
-  }
-
-  const content = document.getElementById('content');
-
-  if (!enrollments.length) {
-    content.innerHTML = `
-      <div class="card">
-        ${emptyState('📚', 'No courses found', 'Click "Sync Canvas" in the sidebar to import your courses.')}
-      </div>
-    `;
-    return;
-  }
-
-  // Count gaps per course
-  const gapsByCourse = {};
-  allGaps.forEach(g => {
-    const cid = (g.structured || {}).course_id || '';
-    if (cid) gapsByCourse[cid] = (gapsByCourse[cid] || 0) + 1;
-  });
-
-  content.innerHTML = `
-    <div class="section-title">Your Courses (${enrollments.length})</div>
-    ${enrollments.map(r => {
-      const s       = r.structured || {};
-      const cid     = s.course_id || '';
-      const grade   = s.current_grade || '';
-      const score   = s.current_score != null ? s.current_score + '%' : '';
-      const gapCount = gapsByCourse[cid] || 0;
-      let gradeClass = '';
-      const scoreNum = parseFloat(score);
-      if (scoreNum >= 80) gradeClass = 'grade-good';
-      else if (scoreNum >= 60) gradeClass = 'grade-warn';
-      else if (scoreNum > 0) gradeClass = 'grade-danger';
-
-      return `
-        <div class="course-card" onclick="switchView('study', { selectedCourse: ${JSON.stringify(r).replace(/"/g, '&quot;')} })">
-          <div>
-            <div class="course-name">${s.course_name || r.title}</div>
-            <div class="course-code">${s.course_code || ''} ${s.term ? '· ' + s.term : ''}</div>
-            ${gapCount > 0 ? `<div class="text-sm text-danger mt-4">${gapCount} gap${gapCount > 1 ? 's' : ''} to address</div>` : ''}
-          </div>
-          <div>
-            <div class="course-grade ${gradeClass}">${grade || score || '—'}</div>
-            ${score && grade ? `<div class="text-sm text-muted" style="text-align:right">${score}</div>` : ''}
-          </div>
-        </div>
-      `;
-    }).join('')}
-  `;
-}
-
-/* ===================================================================
-   STUDY VIEW (course detail)
-   =================================================================== */
-async function renderStudy() {
-  const course = state.selectedCourse;
-  if (!course) { switchView('academic'); return; }
-  const s   = course.structured || {};
-  const cid = s.course_id || '';
-
-  setBreadcrumb([
-    { label: 'Academic', view: 'academic' },
-    { label: s.course_name || course.title },
-  ]);
-
-  const chatUrl = `/chat.html${cid ? '?course=' + encodeURIComponent(cid) : ''}`;
-  setTopbarActions(`
-    <a class="btn btn-primary btn-sm" href="${chatUrl}">Start Studying</a>
-  `);
-
-  showSkeleton(3);
-
-  let gaps = [], mastery = [], assessments = [], deadlines = [];
-  try {
-    const params = cid ? `&course_id=${encodeURIComponent(cid)}` : '';
-    [gaps, mastery, assessments, deadlines] = await Promise.all([
-      api(`/api/memory/gaps?resolved=false${cid ? '&course_id=' + encodeURIComponent(cid) : ''}`).then(r => r.records || []),
-      api(`/api/memory/records?schema_type=concept_mastery&limit=20`).then(r =>
-        (r.records || []).filter(r2 => !cid || (r2.structured || {}).course_id == cid)
-      ),
-      api(`/api/memory/records?schema_type=assessment_result&limit=20`).then(r =>
-        (r.records || []).filter(r2 => !cid || (r2.structured || {}).course_id == cid)
-      ),
-      api(`/api/memory/deadlines?days=30`).then(r =>
-        (r.records || []).filter(r2 => !cid || (r2.structured || {}).course_id == cid)
-      ),
-    ]);
-  } catch (e) {
-    document.getElementById('content').innerHTML = `
-      <div class="card"><p class="text-danger">Error: ${e.message}</p></div>
-    `;
-    return;
-  }
-
-  const grade = s.current_grade || '';
-  const score = s.current_score != null ? s.current_score + '%' : '';
-  let gradeClass = '';
-  const scoreNum = parseFloat(s.current_score);
-  if (scoreNum >= 80) gradeClass = 'grade-good';
-  else if (scoreNum >= 60) gradeClass = 'grade-warn';
-  else if (scoreNum > 0) gradeClass = 'grade-danger';
-
-  const content = document.getElementById('content');
-  content.innerHTML = `
-    <!-- Course header card -->
-    <div class="card">
-      <div class="card-header">
-        <div>
-          <div class="card-title">${s.course_name || course.title}</div>
-          <div class="card-subtitle">${s.course_code || ''} ${s.term ? '· ' + s.term : ''}</div>
-        </div>
-        <div class="course-grade ${gradeClass}" style="font-size:32px">${grade || score || '—'}</div>
-      </div>
-      <div style="display:flex; gap:8px; flex-wrap:wrap">
-        <span class="badge badge-academic">${gaps.length} gap${gaps.length !== 1 ? 's' : ''}</span>
-        <span class="badge badge-goals">${mastery.length} mastered</span>
-        <span class="badge badge-interactions">${deadlines.length} deadline${deadlines.length !== 1 ? 's' : ''}</span>
-      </div>
-    </div>
-
-    <div class="two-col">
-      <div>
-        <div class="section-title">Knowledge Gaps</div>
-        ${gaps.length ? gaps.map(r => {
-          const gs = r.structured || {};
-          return `
-            <div class="gap-card">
-              <div class="gap-topic">${gs.topic || r.title}</div>
-              ${gs.score_percentage != null ? `<div class="gap-meta">Score: ${gs.score_percentage}%</div>` : ''}
-              ${gs.evidence ? `<div class="gap-evidence">${gs.evidence}</div>` : ''}
-            </div>
-          `;
-        }).join('') : emptyState('✅', 'No gaps recorded', 'Great work!')}
-
-        <div class="section-title mt-16">Recent Assessments</div>
-        ${assessments.length ? assessments.slice(0, 6).map(r => {
-          const as2 = r.structured || {};
-          return `
-            <div class="record-card">
-              <div class="record-title">${as2.assignment_name || r.title}</div>
-              <div class="record-summary">
-                ${as2.percentage != null ? as2.percentage + '%' : ''}
-                ${as2.score != null ? ' (' + as2.score + '/' + (as2.points_possible || '?') + ' pts)' : ''}
-              </div>
-            </div>
-          `;
-        }).join('') : emptyState('📊', 'No assessments recorded yet')}
-      </div>
-
-      <div>
-        <div class="section-title">Concept Mastery</div>
-        ${mastery.length ? mastery.slice(0, 6).map(r => {
-          const ms = r.structured || {};
-          return `
-            <div class="mastery-card">
-              <div class="mastery-concept">${ms.concept || r.title}</div>
-              ${ms.score_percentage != null ? `<div class="mastery-meta">${ms.score_percentage}%</div>` : ''}
-            </div>
-          `;
-        }).join('') : emptyState('🎓', 'No mastery recorded yet')}
-
-        <div class="section-title mt-16">Upcoming Deadlines</div>
-        ${deadlines.length ? deadlines.map(r => {
-          const ds = r.structured || {};
-          const urg = deadlineUrgency(r.valid_until || ds.due_date);
-          const days = daysUntil(r.valid_until || ds.due_date);
-          const dateLabel = days !== null
-            ? (days === 0 ? 'Today' : days < 0 ? 'Overdue' : `in ${days}d`)
-            : formatDate(ds.due_date);
-          return `
-            <div class="deadline-card ${urg}">
-              <div>
-                <div class="deadline-name">${ds.assignment_name || r.title}</div>
-              </div>
-              <div class="deadline-date">${dateLabel}</div>
-            </div>
-          `;
-        }).join('') : emptyState('📅', 'No upcoming deadlines')}
-      </div>
-    </div>
-  `;
-}
-
-/* ===================================================================
-   CAREER VIEW
-   =================================================================== */
-async function renderCareer() {
-  setBreadcrumb(['Career']);
-  setTopbarActions('');
-  showSkeleton(2);
-
-  let skills = [], interests = [], experience = [], goals = [];
-  try {
-    [skills, interests, experience, goals] = await Promise.all([
-      api('/api/memory/records?domain=career&schema_type=skill&limit=30').then(r => r.records || []),
-      api('/api/memory/records?domain=career&schema_type=career_interest&limit=20').then(r => r.records || []),
-      api('/api/memory/records?domain=career&schema_type=work_experience&limit=20').then(r => r.records || []),
-      api('/api/memory/records?domain=goals&limit=20').then(r => r.records || []),
-    ]);
-  } catch (e) {
-    document.getElementById('content').innerHTML = `
-      <div class="card"><p class="text-danger">Error: ${e.message}</p></div>
-    `;
-    return;
-  }
-
-  const content = document.getElementById('content');
-  const allEmpty = !skills.length && !interests.length && !experience.length && !goals.length;
-
-  if (allEmpty) {
-    content.innerHTML = `
-      <div class="card">
-        ${emptyState('💼', 'No career information yet', 'Chat with your AI Study Buddy to add career goals and skills.')}
-      </div>
-    `;
-    return;
-  }
-
-  content.innerHTML = `
-    <div class="two-col">
-      <div>
-        ${skills.length ? `
-          <div class="section-title">Skills</div>
-          ${skills.map(r => {
-            const s = r.structured || {};
-            return `
-              <div class="record-card">
-                <div class="record-title">${s.name || r.title}</div>
-                ${s.level ? `<div class="record-summary">Level: ${s.level}</div>` : ''}
-                <div class="record-footer">
-                  ${sourceBadge(r.source)}
-                  ${verifiedBadge(r.verified_by_student)}
-                </div>
-              </div>
-            `;
-          }).join('')}
-        ` : ''}
-
-        ${interests.length ? `
-          <div class="section-title mt-16">Career Interests</div>
-          ${interests.map(r => {
-            const s = r.structured || {};
-            return `
-              <div class="record-card">
-                <div class="record-title">${s.field || r.title}</div>
-                ${r.summary ? `<div class="record-summary">${r.summary}</div>` : ''}
-              </div>
-            `;
-          }).join('')}
-        ` : ''}
-      </div>
-
-      <div>
-        ${experience.length ? `
-          <div class="section-title">Work Experience</div>
-          ${experience.map(r => {
-            const s = r.structured || {};
-            return `
-              <div class="record-card">
-                <div class="record-title">${s.role || r.title}</div>
-                <div class="record-summary">${s.company || ''}</div>
-              </div>
-            `;
-          }).join('')}
-        ` : ''}
-
-        ${goals.length ? `
-          <div class="section-title mt-16">Goals</div>
-          ${goals.map(r => {
-            const s = r.structured || {};
-            return `
-              <div class="record-card">
-                <div class="record-header">
-                  <div class="record-title">${r.title || s.goal || 'Goal'}</div>
-                  ${domainBadge(r.domain)}
-                </div>
-                ${r.summary ? `<div class="record-summary">${r.summary}</div>` : ''}
-              </div>
-            `;
-          }).join('')}
-        ` : ''}
-      </div>
-    </div>
-  `;
-}
-
-/* ===================================================================
-   PROFILE VIEW
-   =================================================================== */
-async function renderProfile() {
-  setBreadcrumb(['Profile']);
-  setTopbarActions('');
-  showSkeleton(2);
-
-  let allRecords = [];
-  try {
-    const domains = ['academic', 'career', 'profile', 'goals', 'interactions'];
-    const results = await Promise.all(
-      domains.map(d => api(`/api/memory/records?domain=${d}&limit=30`).then(r => r.records || []))
-    );
-    allRecords = results.flat();
-  } catch (e) {
-    document.getElementById('content').innerHTML = `
-      <div class="card"><p class="text-danger">Error: ${e.message}</p></div>
-    `;
-    return;
-  }
-
-  if (!allRecords.length) {
-    document.getElementById('content').innerHTML = `
-      <div class="card">
-        ${emptyState('🧠', 'Your AI doesn\'t know much about you yet', 'Sync Canvas or chat to build your profile.')}
-      </div>
-    `;
-    return;
-  }
-
-  // Group by domain
-  const grouped = {};
-  allRecords.forEach(r => {
-    const d = r.domain || 'other';
-    if (!grouped[d]) grouped[d] = [];
-    grouped[d].push(r);
-  });
-
-  const domainOrder = ['profile', 'academic', 'career', 'goals', 'interactions'];
-  const content = document.getElementById('content');
-  content.innerHTML = domainOrder
-    .filter(d => grouped[d] && grouped[d].length)
-    .map(d => `
-      <div class="section-title">${d.charAt(0).toUpperCase() + d.slice(1)} (${grouped[d].length})</div>
-      ${grouped[d].map(r => renderRecordCard(r)).join('')}
-    `).join('');
-}
-
-function renderRecordCard(r) {
-  const confidence = r.confidence || 0;
-  const verifiedHtml = r.verified_by_student ? verifiedBadge(true) : `
-    <button class="btn btn-secondary btn-sm" onclick="verifyRecord('${r.id}')">Verify</button>
-  `;
-  return `
-    <div class="record-card">
-      <div class="record-header">
-        <div>
-          <div class="record-title">${r.title || r.schema_type}</div>
-          <div class="text-sm text-muted mt-4">${r.schema_type.replace(/_/g, ' ')}</div>
-        </div>
-        <div style="display:flex; gap:6px; align-items:center; flex-shrink:0">
-          ${domainBadge(r.domain)}
-          ${sourceBadge(r.source)}
-        </div>
-      </div>
-      ${r.summary ? `<div class="record-summary">${r.summary}</div>` : ''}
-      <div class="record-footer">
-        ${confidenceBar(confidence)}
-        ${verifiedHtml}
-      </div>
-    </div>
-  `;
-}
-
-/* ===================================================================
+/* ─────────────────────────────────────────────────────────
    CANVAS SYNC
-   =================================================================== */
-function updateSyncStatus(text) {
-  const el = document.getElementById('sync-status');
-  if (el) el.textContent = text;
-}
+───────────────────────────────────────────────────────── */
+let _syncing = false;
 
 async function syncCanvas() {
-  if (state.syncing) return;
-  state.syncing = true;
-  const btn = document.getElementById('sync-btn');
-  if (btn) { btn.disabled = true; btn.textContent = 'Syncing…'; }
-  updateSyncStatus('Syncing…');
+  if (_syncing) return;
+  _syncing = true;
+
+  const dot   = document.getElementById('sync-dot');
+  const label = document.getElementById('sync-label');
+  if (dot)   dot.classList.add('syncing');
+  if (label) label.textContent = 'Syncing…';
 
   try {
-    const result = await api('/api/agents/canvas-sync', { method: 'POST', body: {} });
-    const sync = result.sync || {};
-    state.lastSync = new Date();
-    updateSyncStatus(`Synced: ${sync.saved || 0} records`);
-    // Refresh current view
-    await render();
-  } catch (e) {
-    updateSyncStatus('Sync failed');
-    console.error('Canvas sync error:', e);
+    const result = await api('/api/integrations/canvas/sync', { method: 'POST', body: {} });
+    const saved = result.saved || 0;
+    if (label) label.textContent = `Synced — ${saved} saved`;
+    // Reload views that might have changed
+    _dashLoaded = _coursesLoaded = _memoryLoaded = false;
+    if (document.getElementById('view-dashboard').classList.contains('active')) loadDashboard();
+    if (document.getElementById('view-courses').classList.contains('active'))   loadCourses();
+    if (document.getElementById('view-memory').classList.contains('active'))    loadMemory();
+  } catch (err) {
+    if (label) label.textContent = 'Sync failed';
+    console.error(err);
   } finally {
-    state.syncing = false;
-    if (btn) { btn.disabled = false; btn.textContent = 'Sync Canvas'; }
+    _syncing = false;
+    if (dot) dot.classList.remove('syncing');
+    // Reset label after 4s
+    setTimeout(() => {
+      if (label && label.textContent !== 'Syncing…') label.textContent = 'Sync Canvas';
+    }, 4000);
   }
 }
 
-/* ===================================================================
-   VERIFY RECORD
-   =================================================================== */
-async function verifyRecord(id) {
-  try {
-    await api(`/api/memory/records/${id}/verify`, { method: 'POST' });
-    await render();
-  } catch (e) {
-    console.error('Verify error:', e);
-  }
-}
+/* ─────────────────────────────────────────────────────────
+   CHAT — course filter
+───────────────────────────────────────────────────────── */
+function populateCourseFilter(courses) {
+  const sel = document.getElementById('chat-course-filter');
+  const badge = document.getElementById('chat-courses-badge');
+  if (!sel) return;
 
-/* ===================================================================
-   DOM READY
-   =================================================================== */
-document.addEventListener('DOMContentLoaded', () => {
-  // Sidebar navigation
-  document.querySelectorAll('[data-view]').forEach(el => {
-    el.addEventListener('click', e => {
-      e.preventDefault();
-      switchView(el.dataset.view);
-    });
+  if (badge) badge.textContent = `${courses.length} course${courses.length !== 1 ? 's' : ''} indexed`;
+
+  while (sel.options.length > 1) sel.remove(1);
+  courses.forEach(c => {
+    const opt = document.createElement('option');
+    opt.value = c.name || c.course_code || c.id;
+    opt.textContent = c.name || c.course_code || c.id;
+    sel.appendChild(opt);
   });
+}
+
+/* ─────────────────────────────────────────────────────────
+   CHAT — messaging
+───────────────────────────────────────────────────────── */
+const chatHistory = [];
+let _chatBusy = false;
+
+function usePrompt(btn) {
+  const input = document.getElementById('chat-input');
+  if (input) { input.value = btn.textContent; input.focus(); }
+}
+
+// Tool call label map
+const _TOOL_LABELS = {
+  search_all_memory:    '🔍 Searching memory & course content',
+  search_canvas:        '📚 Searching course materials',
+  get_learner_signals:  '🧠 Reading memory signals',
+  get_weak_areas:       '📉 Checking knowledge gaps',
+  get_upcoming_deadlines: '📅 Checking deadlines',
+  store_observation:    '💾 Saving to memory',
+};
+
+async function sendChat() {
+  if (_chatBusy) return;
+  const input   = document.getElementById('chat-input');
+  const sendBtn = document.getElementById('chat-send');
+  const area    = document.getElementById('chat-area');
+  const welcome = document.getElementById('chat-welcome');
+
+  const text = input?.value.trim();
+  if (!text) return;
+
+  if (welcome) welcome.style.display = 'none';
+
+  input.value = '';
+  _chatBusy = true;
+  if (sendBtn) sendBtn.disabled = true;
+
+  area.appendChild(msgEl('user', text));
+  area.scrollTop = area.scrollHeight;
+
+  // Assistant bubble with streaming placeholder
+  const assistantEl = msgEl('assistant', '');
+  const bubble = assistantEl.querySelector('.bubble');
+  bubble.classList.add('streaming');
+  bubble.innerHTML = '<span class="tool-status">Thinking…</span>';
+  area.appendChild(assistantEl);
+  area.scrollTop = area.scrollHeight;
+
+  chatHistory.push({ role: 'user', content: text });
+
+  try {
+    // Send full conversation as messages array
+    const payload = {
+      messages: chatHistory.map(m => ({ role: m.role, content: m.content })),
+      use_memory: true,
+    };
+
+    const data = await api('/api/chat', { method: 'POST', body: payload });
+    const reply = data.response || data.content || data.message || JSON.stringify(data);
+
+    bubble.classList.remove('streaming');
+    bubble.innerHTML = formatReply(reply);
+
+    // Only show signal type chips when memory signals were actually used
+    if (data.memory_used && data.signal_types?.length > 0) {
+      const meta = document.createElement('div');
+      meta.className = 'msg-sources';
+      data.signal_types.forEach(sig => {
+        meta.innerHTML += `<span class="sig-type ${sigClass(sig)}">${sig}</span>`;
+      });
+      assistantEl.appendChild(meta);
+    }
+
+    chatHistory.push({ role: 'assistant', content: reply });
+
+    // Show memory live badge, then refresh memory view after extraction completes
+    const liveBadge = document.getElementById('memory-live-badge');
+    if (liveBadge) liveBadge.style.display = '';
+    setTimeout(() => {
+      // Re-load memory view so new signals are visible
+      _memoryLoaded = false;
+      if (document.getElementById('view-memory')?.classList.contains('active')) {
+        loadMemory();
+      }
+    }, 6000);  // extraction agent runs in ~5s background thread
+
+  } catch (err) {
+    bubble.classList.remove('streaming');
+    bubble.textContent = `Error: ${err.message}`;
+    bubble.style.color = 'var(--text-danger)';
+  } finally {
+    _chatBusy = false;
+    if (sendBtn) sendBtn.disabled = false;
+    area.scrollTop = area.scrollHeight;
+    input?.focus();
+  }
+}
+
+function msgEl(role, content) {
+  const wrap = document.createElement('div');
+  wrap.className = `msg ${role}`;
+  const b = document.createElement('div');
+  b.className = `bubble ${role}`;
+  b.innerHTML = formatReply(content);
+  wrap.appendChild(b);
+  return wrap;
+}
+
+function formatReply(text) {
+  return String(text)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
+    .replace(/\n\n/g, '<br><br>')
+    .replace(/\n/g, '<br>');
+}
+
+/* ─────────────────────────────────────────────────────────
+   Init
+───────────────────────────────────────────────────────── */
+document.addEventListener('DOMContentLoaded', () => {
+  // Expose globals for inline handlers
+  window.switchView      = switchView;
+  window.filterMemory    = filterMemory;
+  window.refreshMemory   = refreshMemory;
+  window.deleteSignal    = deleteSignal;
+  window.clearAllMemory  = clearAllMemory;
+  window.toggleApp       = toggleApp;
+  window.usePrompt       = usePrompt;
+  window.sendChat        = sendChat;
+
+  // Nav clicks
+  document.querySelectorAll('.nav-item[data-view]').forEach(el =>
+    el.addEventListener('click', () => switchView(el.dataset.view))
+  );
 
   // Sync button
-  const syncBtn = document.getElementById('sync-btn');
-  if (syncBtn) syncBtn.addEventListener('click', syncCanvas);
+  document.getElementById('sync-btn')?.addEventListener('click', syncCanvas);
 
-  // Check for URL query param to pre-select a view
-  const params = new URLSearchParams(window.location.search);
-  const viewParam = params.get('view');
-  if (viewParam) {
-    switchView(viewParam);
-  } else {
-    render();
-  }
+  // Chat: send on Enter
+  document.getElementById('chat-input')?.addEventListener('keydown', ev => {
+    if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); sendChat(); }
+  });
+
+  // Pre-register refreshMemory globally
+  window.refreshMemory = refreshMemory;
+
+  // Start on chat view
+  switchView('chat');
 });

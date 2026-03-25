@@ -1,304 +1,310 @@
 """
-MCP server for the Study Intelligence learner memory system.
-
-Runs as an HTTP/SSE server on port 8091 (default).
-Every request must carry a valid Bearer token issued by the OAuth flow
-at http://localhost:8090/oauth/authorize.
-
-Run:
-    python -m backend.mcp_server [--port 8091]
-
-Register in Claude Desktop / any MCP client:
-    {
-      "mcpServers": {
-        "study-intelligence": {
-          "url": "http://localhost:8091/sse",
-          "headers": { "Authorization": "Bearer <your-token>" }
-        }
-      }
-    }
+MCP server exposing learner memory and Canvas knowledge base tools via fastmcp.
+Runs on port 8091 (default).
 """
 from __future__ import annotations
 
-import argparse
 import os
-from contextvars import ContextVar
 from typing import Any
 
-import uvicorn
-from mcp.server.fastmcp import FastMCP
-from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+try:
+    import fastmcp
+    from fastmcp import FastMCP
+    HAS_FASTMCP = True
+except ImportError:
+    HAS_FASTMCP = False
 
-from backend.oauth_store import AccessToken, OAuthStore
-from backend.runtime import build_runtime_from_env, AppRuntime
-from backend.utils import load_dotenv
+from backend import db
+from backend.runtime import get_runtime
+from backend.services import search as search_svc
 
 
-# ---------------------------------------------------------------------------
-# Per-request context
-# ---------------------------------------------------------------------------
-
-_current_token: ContextVar[AccessToken | None] = ContextVar("_current_token", default=None)
+def _learner_id() -> str:
+    return get_runtime().learner_id
 
 
 # ---------------------------------------------------------------------------
-# Authorization helpers
+# MCP tool implementations
 # ---------------------------------------------------------------------------
 
-def _token() -> AccessToken:
-    token = _current_token.get()
-    if token is None:
-        raise PermissionError("No valid token for this request.")
-    return token
+def search_canvas(query: str, limit: int = 10) -> list[dict[str, Any]]:
+    """Hybrid search over Canvas course content chunks."""
+    results = search_svc.hybrid_search(_learner_id(), query, limit=limit)
+    return [r for r in results if r["source"] == "canvas_chunk"]
 
 
-def _require_scope(scope: str) -> None:
-    token = _token()
-    if scope not in token.scopes:
-        raise PermissionError(
-            f"Access denied: this tool requires the '{scope}' scope, "
-            f"which was not granted during authorization. "
-            f"Granted scopes: {', '.join(token.scopes) or 'none'}."
-        )
-
-
-# ---------------------------------------------------------------------------
-# Shared state
-# ---------------------------------------------------------------------------
-
-_base_runtime: AppRuntime | None = None
-
-
-def _get_runtime() -> AppRuntime:
-    global _base_runtime
-    if _base_runtime is None:
-        _base_runtime = build_runtime_from_env()
-    return _base_runtime
-
-
-def _service():
-    """Return the MemoryService for the current learner."""
-    return _get_runtime().memory_service
-
-
-def _context():
-    """Return the ContextService."""
-    return _get_runtime().context_service
-
-
-# ---------------------------------------------------------------------------
-# Auth middleware
-# ---------------------------------------------------------------------------
-
-class BearerAuthMiddleware(BaseHTTPMiddleware):
-    def __init__(self, app: Any, oauth_store: OAuthStore) -> None:
-        super().__init__(app)
-        self._oauth_store = oauth_store
-
-    async def dispatch(self, request: Request, call_next: Any) -> Response:
-        if request.method == "OPTIONS" or request.url.path in {"/", "/health"}:
-            return await call_next(request)
-
-        auth = request.headers.get("Authorization", "")
-        if not auth.startswith("Bearer "):
-            return JSONResponse(
-                {
-                    "error":  "unauthorized",
-                    "detail": "Bearer token required. Obtain a token via the OAuth flow at /oauth/authorize.",
-                },
-                status_code=401,
-                headers={"WWW-Authenticate": 'Bearer realm="Study Intelligence"'},
-            )
-
-        token_str = auth[7:].strip()
-        token = self._oauth_store.validate_token(token_str)
-        if token is None:
-            return JSONResponse(
-                {
-                    "error":  "unauthorized",
-                    "detail": "Invalid or expired token.",
-                },
-                status_code=401,
-                headers={"WWW-Authenticate": 'Bearer realm="Study Intelligence"'},
-            )
-
-        _current_token.set(token)
-        return await call_next(request)
-
-
-# ---------------------------------------------------------------------------
-# MCP server
-# ---------------------------------------------------------------------------
-
-mcp = FastMCP(
-    "Study Intelligence Memory",
-    instructions=(
-        "Tools for reading and writing learner memory in the Study Intelligence system. "
-        "Memory is organised into domains: academic, career, profile, goals, interactions. "
-        "Each tool enforces OAuth scope checks: mcp:memory:read for read tools, "
-        "mcp:memory:write for write tools. "
-        "Call get_study_context first for cold-start academic context."
-    ),
-)
-
-
-# ---------------------------------------------------------------------------
-# Read tools
-# ---------------------------------------------------------------------------
-
-@mcp.tool()
-def get_study_context(course_id: str = "", topic: str = "") -> dict[str, Any]:
-    """
-    Get the learner's academic study context.
-    Returns enrollments, knowledge gaps, upcoming deadlines, recent assessments, mastery.
-
-    Authorization: requires mcp:memory:read scope.
-
-    Args:
-        course_id: Optional course ID to filter context for a specific course.
-        topic: Optional topic keyword to filter gaps and mastery.
-    """
-    _require_scope("mcp:memory:read")
-    return _context().get_study_context(
-        course_id=course_id or None,
-        topic=topic or None,
+def get_course_outline(course_id: str) -> list[dict[str, Any]]:
+    """Module structure and items for a course."""
+    return db.query(
+        """
+        SELECT title, content_type, module_name, canvas_url, word_count
+        FROM canvas_documents
+        WHERE learner_id = %s AND course_id = %s
+        ORDER BY module_name, title
+        """,
+        (_learner_id(), course_id),
     )
 
 
-@mcp.tool()
-def get_career_context() -> dict[str, Any]:
-    """
-    Get the learner's career context: skills, interests, work experience, career goals.
-
-    Authorization: requires mcp:memory:read scope.
-    """
-    _require_scope("mcp:memory:read")
-    return _context().get_career_context()
-
-
-@mcp.tool()
-def get_student_profile() -> dict[str, Any]:
-    """
-    Get the learner's profile: identity, learning preferences, background.
-
-    Authorization: requires mcp:memory:read scope.
-    """
-    _require_scope("mcp:memory:read")
-    return _service().get_profile()
-
-
-@mcp.tool()
-def get_knowledge_gaps(course_id: str = "", resolved: bool = False) -> list[dict[str, Any]]:
-    """
-    Get active knowledge gaps for the learner.
-
-    Authorization: requires mcp:memory:read scope.
-
-    Args:
-        course_id: Optional course ID to filter gaps.
-        resolved:  If True, return resolved gaps instead of active ones.
-    """
-    _require_scope("mcp:memory:read")
-    return _service().get_knowledge_gaps(
-        course_id=course_id or None,
-        resolved=resolved,
-    )
-
-
-@mcp.tool()
 def get_upcoming_deadlines(days: int = 14) -> list[dict[str, Any]]:
+    """Assignments due within N days."""
+    return db.query(
+        """
+        SELECT assignment_title, course_name, score, points_possible, percentage,
+               is_late, is_missing, graded_at
+        FROM canvas_assessments
+        WHERE learner_id = %s
+          AND graded_at IS NULL
+          AND is_missing = FALSE
+        ORDER BY graded_at
+        LIMIT 20
+        """,
+        (_learner_id(),),
+    )
+
+
+def search_assessment_history(query: str, limit: int = 10) -> list[dict[str, Any]]:
+    """Query quiz and exam results with feedback."""
+    rows = db.query(
+        """
+        SELECT assignment_title, course_name, score, points_possible, percentage,
+               letter_grade, instructor_feedback, submitted_at, graded_at
+        FROM canvas_assessments
+        WHERE learner_id = %s
+          AND (assignment_title ILIKE %s OR instructor_feedback ILIKE %s)
+        ORDER BY graded_at DESC
+        LIMIT %s
+        """,
+        (_learner_id(), f"%{query}%", f"%{query}%", limit),
+    )
+    return rows
+
+
+def get_weak_areas(limit: int = 10) -> list[dict[str, Any]]:
+    """Topics with low scores or open gap signals."""
+    gap_signals = db.query(
+        """
+        SELECT subject->>'topic' AS topic, subject->>'course_ref' AS course,
+               confidence, evidence, content
+        FROM memory_records
+        WHERE learner_id = %s AND signal_type = 'gap' AND status = 'active'
+        ORDER BY confidence ASC
+        LIMIT %s
+        """,
+        (_learner_id(), limit),
+    )
+    low_scores = db.query(
+        """
+        SELECT assignment_title, course_name, percentage
+        FROM canvas_assessments
+        WHERE learner_id = %s AND percentage < 65
+        ORDER BY percentage ASC
+        LIMIT %s
+        """,
+        (_learner_id(), limit),
+    )
+    return {"gap_signals": gap_signals, "low_score_assessments": low_scores}
+
+
+def search_all_memory(query: str, limit: int = 10) -> list[dict[str, Any]]:
+    """Combined search across Canvas chunks and memory records."""
+    return search_svc.hybrid_search(_learner_id(), query, limit=limit)
+
+
+def get_learner_signals(
+    signal_type: str | None = None,
+    topic: str | None = None,
+    domain: str | None = None,
+    limit: int = 20,
+) -> list[dict[str, Any]]:
+    """Fetch active memory signals filtered by type, topic, or domain."""
+    conditions = ["learner_id = %s", "status = 'active'"]
+    params: list[Any] = [_learner_id()]
+
+    if signal_type:
+        conditions.append("signal_type = %s")
+        params.append(signal_type)
+    if topic:
+        conditions.append("subject->>'topic' ILIKE %s")
+        params.append(f"%{topic}%")
+    if domain:
+        conditions.append("subject->>'domain' = %s")
+        params.append(domain)
+
+    params.append(limit)
+    sql = f"""
+        SELECT id, signal_type, subject, content, evidence, confidence,
+               durability, source, status, tags, created_at, updated_at
+        FROM memory_records
+        WHERE {' AND '.join(conditions)}
+        ORDER BY updated_at DESC
+        LIMIT %s
     """
-    Get upcoming assignment deadlines within the next N days.
-
-    Authorization: requires mcp:memory:read scope.
-
-    Args:
-        days: Number of days to look ahead (default 14).
-    """
-    _require_scope("mcp:memory:read")
-    return _service().get_upcoming_deadlines(days=days)
+    return db.query(sql, tuple(params))
 
 
-@mcp.tool()
-def search_memory(query: str, domain: str = "") -> list[dict[str, Any]]:
-    """
-    Search the learner's memory by keyword.
-
-    Authorization: requires mcp:memory:read scope.
-
-    Args:
-        query:  Search text.
-        domain: Optional domain filter: academic, career, profile, goals, interactions.
-    """
-    _require_scope("mcp:memory:read")
-    return _service().search(query=query, domain=domain or None, limit=20)
-
-
-# ---------------------------------------------------------------------------
-# Write tools
-# ---------------------------------------------------------------------------
-
-@mcp.tool()
-def save_interaction(
-    domain: str,
-    schema_type: str,
-    title: str,
-    structured: dict[str, Any] | None = None,
-    summary: str = "",
-    tags: list[str] | None = None,
-    confidence: float = 0.8,
+def store_observation(
+    content: str,
+    signal_type: str = "observation",
+    topic: str = "general",
+    domain: str = "academic",
+    evidence: str | None = None,
+    confidence: float = 0.6,
+    source: str = "external_agent",
 ) -> dict[str, Any]:
     """
-    Save a new memory record.
-    Use to persist facts, observations, or insights discovered during an interaction.
-
-    Authorization: requires mcp:memory:write scope.
-
-    Args:
-        domain:      One of: academic, career, profile, goals, interactions.
-        schema_type: Type within the domain (e.g. knowledge_gap, concept_mastery, etc.).
-        title:       Short descriptive label.
-        structured:  Optional structured data dict.
-        summary:     Natural language summary.
-        tags:        Optional list of tags.
-        confidence:  Confidence score 0.0–1.0 (default 0.8).
+    Write external context into the system.
+    Routes through signal queue and Extraction Agent — never directly to memory.
     """
-    _require_scope("mcp:memory:write")
-    return _service().create_record(
-        domain=domain,
-        schema_type=schema_type,
-        source="mcp",
-        title=title,
-        structured=structured or {},
-        summary=summary,
-        tags=tags or [],
-        confidence=confidence,
+    import json
+
+    db.execute(
+        """
+        INSERT INTO signal_queue (learner_id, source_event, source_content, source_metadata)
+        VALUES (%s, 'mcp_write', %s, %s)
+        """,
+        (
+            _learner_id(),
+            content,
+            json.dumps({
+                "signal_type": signal_type,
+                "topic": topic,
+                "domain": domain,
+                "evidence": evidence,
+                "confidence": confidence,
+                "source": source,
+            }),
+        ),
     )
+    return {"queued": True, "message": "Observation queued for processing"}
 
 
 # ---------------------------------------------------------------------------
-# Entry point
+# FastMCP app setup
 # ---------------------------------------------------------------------------
 
-def main(argv: list[str] | None = None) -> None:
-    load_dotenv(".env")
-    parser = argparse.ArgumentParser(description="Study Intelligence MCP Server (HTTP/SSE)")
-    parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=8091)
-    args = parser.parse_args(argv)
+def build_mcp_app():
+    if not HAS_FASTMCP:
+        raise RuntimeError("fastmcp is not installed — run: pip install fastmcp")
 
-    oauth_store_path = os.getenv("PMW_OAUTH_TOKEN_DB_PATH", "./oauth_tokens.json")
-    oauth_store = OAuthStore(oauth_store_path)
+    mcp = FastMCP("Learner Link")
 
-    app = mcp.sse_app()
-    app.add_middleware(BearerAuthMiddleware, oauth_store=oauth_store)
+    mcp.tool()(search_canvas)
+    mcp.tool()(get_course_outline)
+    mcp.tool()(get_upcoming_deadlines)
+    mcp.tool()(search_assessment_history)
+    mcp.tool()(get_weak_areas)
+    mcp.tool()(search_all_memory)
+    mcp.tool()(get_learner_signals)
+    mcp.tool()(store_observation)
 
-    print(f"Study Intelligence MCP server running at http://{args.host}:{args.port}/sse")
-    print("Requires: Authorization: Bearer <token>")
-    uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
+    return mcp
 
 
-if __name__ == "__main__":
-    main()
+def main() -> None:
+    import sys
+    from backend import utils
+    from backend.runtime import build_runtime_from_env
+
+    utils.load_dotenv()
+    build_runtime_from_env()
+
+    # Claude Desktop / stdio mode: python -m backend.mcp_server --stdio
+    if "--stdio" in sys.argv:
+        _run_stdio()
+    else:
+        mcp = build_mcp_app()
+        port = int(os.getenv("MCP_PORT", "8091"))
+        mcp.run(transport="streamable-http", host="127.0.0.1", port=port)
+
+
+def _run_stdio() -> None:
+    """
+    Run as a stdio MCP server using the raw mcp package.
+    More compatible with Claude Desktop than FastMCP's stdio transport.
+    """
+    import asyncio
+    import json
+    from mcp.server import Server
+    from mcp.server.stdio import stdio_server
+    from mcp import types as mcp_types
+
+    server = Server("learner-link")
+
+    @server.list_tools()
+    async def list_tools() -> list[mcp_types.Tool]:
+        return [
+            mcp_types.Tool(
+                name="search_all_memory",
+                description="Search across learner memory signals and course content.",
+                inputSchema={
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string", "description": "Search query"},
+                        "limit": {"type": "integer", "default": 10},
+                    },
+                    "required": ["query"],
+                },
+            ),
+            mcp_types.Tool(
+                name="get_learner_signals",
+                description="Fetch active memory signals, optionally filtered by type or topic.",
+                inputSchema={
+                    "type": "object",
+                    "properties": {
+                        "signal_type": {"type": "string", "description": "mastery|gap|preference|fact|goal"},
+                        "topic": {"type": "string"},
+                        "limit": {"type": "integer", "default": 20},
+                    },
+                },
+            ),
+            mcp_types.Tool(
+                name="get_weak_areas",
+                description="Return topics with low scores or open knowledge gap signals.",
+                inputSchema={
+                    "type": "object",
+                    "properties": {
+                        "limit": {"type": "integer", "default": 10},
+                    },
+                },
+            ),
+            mcp_types.Tool(
+                name="store_observation",
+                description="Save a new observation about the learner to memory.",
+                inputSchema={
+                    "type": "object",
+                    "properties": {
+                        "content": {"type": "string", "description": "What to remember"},
+                        "signal_type": {"type": "string", "default": "observation"},
+                        "topic": {"type": "string", "default": "general"},
+                        "confidence": {"type": "number", "default": 0.7},
+                    },
+                    "required": ["content"],
+                },
+            ),
+        ]
+
+    @server.call_tool()
+    async def call_tool(name: str, arguments: dict) -> list[mcp_types.TextContent]:
+        import json as _json
+        try:
+            if name == "search_all_memory":
+                result = search_all_memory(**arguments)
+            elif name == "get_learner_signals":
+                result = get_learner_signals(**arguments)
+            elif name == "get_weak_areas":
+                result = get_weak_areas(**arguments)
+            elif name == "store_observation":
+                result = store_observation(**arguments)
+            else:
+                result = {"error": f"Unknown tool: {name}"}
+        except Exception as exc:
+            result = {"error": str(exc)}
+
+        return [mcp_types.TextContent(type="text", text=_json.dumps(result, default=str))]
+
+    async def run():
+        async with stdio_server() as (read_stream, write_stream):
+            await server.run(read_stream, write_stream, server.create_initialization_options())
+
+    asyncio.run(run())

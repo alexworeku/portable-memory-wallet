@@ -1,134 +1,170 @@
-# Learner Link Memory Protocol
+# Learner Link — Portable Learner Memory
 
-Minimal Python vertical slice that:
+A personalized AI learning assistant backed by a **portable memory store**. The system learns from every conversation and Canvas LMS interaction, building a structured profile of the student's knowledge, goals, and preferences — accessible from both the web app and directly through Claude Desktop via MCP.
 
-- syncs learner context from Canvas LMS
-- normalizes it into a `LearnerContext.v0.1` snapshot
-- stores snapshot + append-only events in OpenMemory
-- filters memory by role/purpose before prompt injection
-- demonstrates personalization impact with a CLI
+---
 
-## Setup
+## What it does
 
-1. Create a Python 3.11+ environment.
-2. Install dependencies:
+**Learner Link** gives students an AI assistant that actually remembers them. Instead of starting fresh every conversation, it maintains a structured memory of:
 
+- What topics the student has mastered or is struggling with
+- Their learning goals and preferences
+- Facts about their background and course context
+
+This memory is stored in a portable format and exposed via the **Model Context Protocol (MCP)** — meaning Claude Desktop, Claude Code, or any MCP-compatible AI can read and write to the same memory store.
+
+---
+
+## Architecture
+
+```
+┌─────────────────────────────────────────────────────┐
+│                  Frontend (SPA)                      │
+│   Ask Anything · My Memory · Connected Apps          │
+└──────────────────────┬──────────────────────────────┘
+                       │ HTTP
+┌──────────────────────▼──────────────────────────────┐
+│              FastAPI Backend (port 8090)              │
+│                                                      │
+│  /api/chat ──► context fetch ──► CreateAI LLM        │
+│                    │                    │            │
+│             MCP tool fns         background thread   │
+│                    │                    │            │
+│              PostgreSQL ◄─── ExtractionAgent         │
+│              + pgvector ◄─── MemoryCuratorAgent      │
+└──────────────────────┬──────────────────────────────┘
+                       │ MCP (stdio / HTTP)
+┌──────────────────────▼──────────────────────────────┐
+│           Claude Desktop / Claude Code               │
+│   search_all_memory · store_observation · etc.       │
+└─────────────────────────────────────────────────────┘
+```
+
+---
+
+## Memory model
+
+Each memory record is a **signal** — a discrete, structured fact about the learner.
+
+| Signal type | Meaning | Example |
+|---|---|---|
+| `gap` | Known knowledge gap | "Struggles with integration by parts" |
+| `mastery` | Confirmed area of strength | "Strong grasp of linear algebra" |
+| `preference` | Learning style or preference | "Prefers worked examples over theory" |
+| `fact` | Stable personal fact | "CS major, second year" |
+| `goal` | Explicit learning goal | "Wants to pass the calculus final" |
+
+Each signal has: **confidence** (0–1), **durability** (how long it stays relevant), **evidence** (the quote that supports it), and **source**.
+
+---
+
+## Chat and memory extraction
+
+When a user sends a message:
+
+1. **Context fetch** — hybrid search (vector + full-text via RRF) pulls relevant memory signals and course content from the DB
+2. **System prompt** — context is bundled into the LLM system prompt; the AI responds with awareness of what it already knows about the user
+3. **LLM call** — sent to CreateAI API (ASU's gateway), defaulting to GPT-4o with automatic fallback
+4. **Background extraction** — after response, `ExtractionAgent` uses an LLM to extract any new signals from the exchange, then `MemoryCuratorAgent` decides whether to insert, merge, supersede, or discard each one
+
+**Extraction is selective.** Only saves signals with confidence ≥ 0.6, max 4 per exchange. Greetings, generic questions, and AI responses are ignored.
+
+---
+
+## MCP integration
+
+The MCP server exposes the memory store to any MCP-compatible client:
+
+| Tool | Description |
+|---|---|
+| `search_all_memory` | Hybrid search across memory + course content |
+| `get_learner_signals` | Fetch active signals filtered by type or topic |
+| `get_weak_areas` | Gap signals + low-scoring assessments |
+| `store_observation` | Write a new observation to memory |
+| `get_upcoming_deadlines` | Canvas assignments due soon |
+| `search_canvas` | Search course content only |
+
+### Connect Claude Desktop
+
+The MCP server is pre-configured for Claude Desktop. Quit and reopen Claude Desktop — it will auto-start the MCP server and connect. You can then ask Claude Desktop things like:
+
+- *"What do you know about me?"*
+- *"What topics am I struggling with?"*
+- *"Remember that I'm preparing for a machine learning exam"*
+
+Memory written by Claude Desktop is instantly visible in the web app's **My Memory** tab.
+
+---
+
+## Running locally
+
+### Requirements
+- Python 3.11+
+- PostgreSQL with pgvector extension
+- CreateAI API token (ASU)
+
+### Setup
 ```bash
+git clone https://github.com/alexworeku/portable-memory-wallet.git
+cd portable-memory-wallet
+
+python -m venv .venv
+source .venv/bin/activate
 pip install -e .
+
+cp .env.example .env
+# Fill in CREATEAI_TOKEN, PMW_POSTGRES_DSN, LEARNER_ID
 ```
 
-3. Set environment variables:
-
+### Start
 ```bash
-export CANVAS_BASE_URL="https://your-canvas-domain"
-export CANVAS_ACCESS_TOKEN="..."
-export LEARNER_ID="asu_demo_user_001"
-export OPENMEMORY_API_URL="http://localhost:8765"
-export AUDIT_LOG_PATH="./audit.log.jsonl"
+# Web app + API (port 8090)
+python -m backend --port 8090
+
+# MCP server (port 8091, for HTTP clients)
+python -m backend.mcp_server
 ```
 
-Optional:
+Open http://127.0.0.1:8090
 
-```bash
-export TERM_FILTER="Spring 2026"
-export COURSE_ID_ALLOWLIST="12345,67890"
-export MEMORY_BUCKET_ROOT="./memory_buckets"
+---
+
+## Project structure
+
+```
+backend/
+├── routes/
+│   ├── chat.py          # Chat endpoint — context fetch + LLM call
+│   ├── memory.py        # Memory CRUD + search
+│   ├── canvas.py        # Canvas sync trigger
+│   └── wallet.py        # Connected app grants
+├── agents/
+│   ├── extraction_agent.py   # LLM signal extraction from chat/canvas
+│   └── curator_agent.py      # Insert / merge / supersede / discard logic
+├── services/
+│   ├── search.py         # Hybrid RRF search
+│   ├── embeddings.py     # pgvector embeddings via CreateAI
+│   ├── canvas_sync.py    # Canvas LMS full sync
+│   └── chunker.py        # Recursive text chunking
+├── mcp_server.py         # FastMCP HTTP + raw MCP stdio server
+├── createai_client.py    # CreateAI API client with model fallback
+├── db.py                 # psycopg2 connection pool
+└── runtime.py            # App bootstrap
+
+frontend/
+├── index.html            # Single-page app shell
+├── app.js                # All frontend logic (vanilla JS)
+└── styles.css            # Dark theme design system
 ```
 
-CreateAI chat UI env (you can also keep these in `.env`):
+---
 
-```bash
-export CREATEAI_API_URL="https://api-main.aiml.asu.edu/query"
-export CREATEAI_API_TOKEN="..."
-export CREATEAI_SYSTEM_PROMPT="You are a helpful learning assistant."
-export DEMO_AUTH_GRANT_DB_PATH="./demo_integration_grants.json"
-```
+## Design decisions
 
-## Commands
-
-For local OpenMemory, start the official stack with the same learner ID:
-
-```bash
-export LEARNER_ID="asu_demo_user_001"
-export OPENAI_API_KEY="..."
-bash scripts/start_openmemory_local.sh
-```
-
-`LEARNER_ID` must match the `USER` value used when OpenMemory starts. The helper script does that automatically.
-
-Run the app with:
-
-```bash
-python -m app <command>
-```
-
-Commands:
-
-- `sync_canvas [--synthetic]`
-- `sync_canvas_buckets [--synthetic] [--principal canvas_sync]`
-- `show_snapshot [--role tutor|learner|advisor] [--purpose exam_prep|assignment_help|planning|general_qna]`
-- `add_progress --course canvas:12345 --topic "hypothesis testing" --status struggled|mastered [--notes "..."]`
-- `ask --role tutor --purpose exam_prep --question "..."`
-- `ask --role tutor --purpose planning --question "What should I work on tonight?" --no-memory`
-- `serve_chat_ui [--host 127.0.0.1] [--port 8088]`
-- `serve_pmw_ui [--host 127.0.0.1] [--port 8090]`
-- `export_course_material [--output my_course_material] [--synthetic]`
-- `reset`
-
-## Demo Script
-
-```bash
-python -m app reset
-python -m app sync_canvas --synthetic
-python -m app ask --role tutor --purpose planning --question "What should I work on tonight?" --no-memory
-python -m app ask --role tutor --purpose planning --question "What should I work on tonight?"
-python -m app add_progress --course canvas:12345 --topic "hypothesis testing" --status struggled --notes "Type I vs II confusion"
-python -m app ask --role tutor --purpose exam_prep --question "Give me 25 minutes of practice for my quiz"
-python -m app show_snapshot --role tutor --purpose exam_prep
-```
-
-Run the ChatGPT-style CreateAI frontend:
-
-```bash
-python -m app serve_chat_ui --port 8088
-```
-
-Then open `http://127.0.0.1:8088`.
-
-Run the PMW wallet management UI:
-
-```bash
-python -m app serve_pmw_ui --port 8090
-```
-
-Then open `http://127.0.0.1:8090`.
-
-Demo auth flow (mock Cognito + server-side session + integration grant DB):
-
-1. In chat, run an MCP command like `/mcp resources.summary`.
-2. The first attempt returns unauthorized with an auth URL.
-3. The client redirects to a local mock Cognito sign-in + scope grant page.
-4. Callback stores session server-side and upserts integration grant in `DEMO_AUTH_GRANT_DB_PATH`.
-5. The UI auto-retries MCP and displays the tool result.
-
-## Notes
-
-- Canvas pagination follows `Link` headers until exhausted.
-- Dates are normalized to ISO 8601 UTC strings.
-- Canvas token values are never printed or stored.
-- AWS auth service is demo-only: Cognito/OAuth is mocked locally for flow testing (`/mock-cognito/authorize` and `/auth/callback`).
-- `sync_canvas_buckets` writes to an S3-style local object layout: `<MEMORY_BUCKET_ROOT>/<learner_id>/<bucket>/<key>.json`.
-- Bucket names are `goals`, `progress`, `performance`, `preferences`, `constraints_context`, and `resources`.
-- Bucket writes and reads are authorized by a Cedar-style policy layer (`canvas_sync`, `learner`, `tutor`, `advisor`, `admin` principals).
-- Local OpenMemory defaults to `http://localhost:8765`; `OPENMEMORY_API_KEY` is not needed for the local stack.
-- Canvas arrays (`courses`, `deadlines`, `announcements`) are overwritten on sync because Canvas is the source of truth.
-- Progress updates append a `LearnerEvent.v0.1` record and also update the derived `weak_topics` snapshot.
-- Memory reads and writes append JSONL entries to `AUDIT_LOG_PATH`.
-
-## Testing
-
-The included unit tests cover policy filtering, progress update logic, and prompt construction:
-
-```bash
-python -m unittest discover -s tests
-```
+- **No framework on the frontend** — vanilla JS keeps the demo self-contained and fast
+- **pgvector for semantic search** — combined with full-text search via Reciprocal Rank Fusion
+- **Agents don't write directly** — extraction goes through `signal_queue` → curator, never straight to `memory_records`
+- **Hard deletes** — no soft-delete in the UI; the user controls their own memory completely
+- **Memory is invisible to the user** — the UI says "How can I help?", not "Your memory has N signals"
+- **Portable by design** — same memory store works from the web app, Claude Desktop, Claude Code, or any MCP client

@@ -57,6 +57,18 @@ class CanvasAdapter:
         except urllib.error.URLError as exc:
             raise CanvasError(f"Canvas connection error: {exc.reason}") from exc
 
+    def _download(self, url: str) -> bytes:
+        """Download raw bytes from a URL (e.g., file content)."""
+        req = urllib.request.Request(
+            url,
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                return resp.read()
+        except (urllib.error.HTTPError, urllib.error.URLError):
+            return b""
+
     def _get(self, path: str, params: dict[str, Any] | None = None) -> list[dict]:
         """GET all pages for a list endpoint."""
         p: dict[str, Any] = {"per_page": self.per_page}
@@ -86,7 +98,7 @@ class CanvasAdapter:
         return data if isinstance(data, dict) else {}
 
     # ------------------------------------------------------------------
-    # Canvas endpoints
+    # Canvas endpoints — courses
     # ------------------------------------------------------------------
 
     def get_courses(self) -> list[dict]:
@@ -106,11 +118,51 @@ class CanvasAdapter:
     def get_sections(self, course_id: str | int) -> list[dict]:
         return self._get(f"/courses/{course_id}/sections")
 
+    def get_syllabus(self, course_id: str | int) -> dict:
+        """Fetch course details including the syllabus body."""
+        return self._get_one(
+            f"/courses/{course_id}",
+            params={"include[]": ["syllabus_body", "total_scores"]},
+        )
+
+    # ------------------------------------------------------------------
+    # Modules
+    # ------------------------------------------------------------------
+
     def get_modules(self, course_id: str | int) -> list[dict]:
         """Modules with their items and completion status."""
         return self._get(f"/courses/{course_id}/modules", {
             "include[]": ["items", "content_details"],
         })
+
+    # ------------------------------------------------------------------
+    # Pages
+    # ------------------------------------------------------------------
+
+    def get_pages(self, course_id: str | int) -> list[dict]:
+        return self._get(f"/courses/{course_id}/pages", {
+            "sort": "updated_at",
+            "order": "desc",
+        })
+
+    def get_page_body(self, course_id: str | int, page_url_slug: str) -> dict:
+        """Fetch a single page including its full HTML body."""
+        return self._get_one(f"/courses/{course_id}/pages/{page_url_slug}")
+
+    # ------------------------------------------------------------------
+    # Files
+    # ------------------------------------------------------------------
+
+    def get_files(self, course_id: str | int) -> list[dict]:
+        return self._get(f"/courses/{course_id}/files")
+
+    def download_file(self, file_url: str) -> bytes:
+        """Download file content from a Canvas file URL."""
+        return self._download(file_url)
+
+    # ------------------------------------------------------------------
+    # Assignments & submissions
+    # ------------------------------------------------------------------
 
     def get_assignments(self, course_id: str | int) -> list[dict]:
         """Assignments including the current user's submission."""
@@ -119,33 +171,8 @@ class CanvasAdapter:
             "order_by": "due_at",
         })
 
-    def get_quizzes(self, course_id: str | int) -> list[dict]:
-        return self._get(f"/courses/{course_id}/quizzes")
-
-    def get_announcements(self, course_id: str | int) -> list[dict]:
-        return self._get("/announcements", {
-            "context_codes[]": f"course_{course_id}",
-            "active_only": "true",
-        })
-
-    def get_pages(self, course_id: str | int) -> list[dict]:
-        return self._get(f"/courses/{course_id}/pages", {
-            "sort": "updated_at",
-            "order": "desc",
-        })
-
-    def get_files(self, course_id: str | int) -> list[dict]:
-        return self._get(f"/courses/{course_id}/files")
-
-    def get_syllabus(self, course_id: str | int) -> dict:
-        """Fetch course details including the syllabus body."""
-        return self._get_one(
-            f"/courses/{course_id}",
-            params={"include[]": ["syllabus_body", "total_scores"]},
-        )
-
     def get_submission_summary(self, course_id: str | int) -> list[dict]:
-        """Fetch all submissions for the authenticated user including comments."""
+        """Fetch all submissions for the authenticated user including comments and rubric."""
         return self._get(
             f"/courses/{course_id}/students/submissions",
             params={
@@ -153,6 +180,57 @@ class CanvasAdapter:
                 "include[]": ["assignment", "submission_comments", "rubric_assessment"],
             },
         )
+
+    # ------------------------------------------------------------------
+    # Quizzes & quiz questions
+    # ------------------------------------------------------------------
+
+    def get_quizzes(self, course_id: str | int) -> list[dict]:
+        return self._get(f"/courses/{course_id}/quizzes")
+
+    def get_quiz_submissions(self, course_id: str | int, quiz_id: str | int) -> list[dict]:
+        """Fetch all submissions for a quiz."""
+        result = self._get_one(
+            f"/courses/{course_id}/quizzes/{quiz_id}/submissions",
+            params={"include[]": ["submission", "quiz", "user"]},
+        )
+        # Canvas wraps in quiz_submissions key
+        if isinstance(result, dict):
+            return result.get("quiz_submissions", [])
+        return []
+
+    def get_quiz_submission_questions(
+        self, submission_id: str | int, submission_attempt: int = 1
+    ) -> list[dict]:
+        """Get per-question results for a quiz submission."""
+        try:
+            result = self._get_one(
+                f"/quiz_submissions/{submission_id}/questions",
+                params={"attempt": submission_attempt},
+            )
+            if isinstance(result, dict):
+                return result.get("quiz_submission_questions", [])
+        except CanvasError:
+            pass
+        return []
+
+    # ------------------------------------------------------------------
+    # Announcements & discussions
+    # ------------------------------------------------------------------
+
+    def get_announcements(self, course_id: str | int) -> list[dict]:
+        return self._get("/announcements", {
+            "context_codes[]": f"course_{course_id}",
+            "active_only": "true",
+        })
+
+    def get_discussion_topics(self, course_id: str | int) -> list[dict]:
+        return self._get(f"/courses/{course_id}/discussion_topics")
+
+    def get_discussion_entries(self, course_id: str | int, topic_id: str | int) -> list[dict]:
+        return self._get(f"/courses/{course_id}/discussion_topics/{topic_id}/entries", {
+            "include[]": ["replies"],
+        })
 
 
 def _parse_next_link(link_header: str) -> str | None:

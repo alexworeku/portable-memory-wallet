@@ -1,24 +1,41 @@
 """
-Agent API routes.
-
-GET  /api/agents/study-recommendations  — Personalized study recommendations
-POST /api/agents/infer-from-chat        — Run InteractionAgent on a chat exchange
+FastAPI router for agent endpoints.
+Prefix: /api/agents
 """
 from __future__ import annotations
 
-from . import RequestContext, Router
-from backend import createai_client
+import json
+import logging
+import re
+from typing import Any
 
-router = Router()
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
+
+from backend import createai_client, db
+from backend.runtime import get_runtime
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/api/agents", tags=["agents"])
 
 
-def _register(r: Router) -> None:
-    r.add("GET",  "/api/agents/study-recommendations", handle_study_recommendations)
-    r.add("POST", "/api/agents/infer-from-chat",       handle_infer_from_chat)
+# ---------------------------------------------------------------------------
+# Request models
+# ---------------------------------------------------------------------------
 
+class InferFromChatRequest(BaseModel):
+    user_message: str
+    assistant_response: str
+    session_id: str | None = None
+
+
+# ---------------------------------------------------------------------------
+# Study recommendations system prompt
+# ---------------------------------------------------------------------------
 
 _STUDY_COACH_SYSTEM = """
-You are an expert academic study coach. Given a student's current learning context,
+You are an expert academic study coach. Given a student's current learning signals,
 provide 3-5 specific, actionable study recommendations.
 
 For each recommendation:
@@ -26,7 +43,7 @@ For each recommendation:
 2. Suggest a specific study technique or approach
 3. Estimate time needed
 
-Return a JSON array of recommendations:
+Return ONLY a JSON array:
 [
   {
     "priority": "high"|"medium"|"low",
@@ -40,116 +57,235 @@ Return a JSON array of recommendations:
 """
 
 
-def handle_study_recommendations(ctx: RequestContext) -> None:
+def _extract_json_list(text: str) -> list:
+    """Try several strategies to extract a JSON list from LLM output."""
     try:
-        # Get full context
-        study_ctx = ctx.context_service.get_study_context()
-        context_text = study_ctx.get("context_text", "")
+        return json.loads(text)
+    except Exception:
+        pass
+    block = re.search(r"```(?:json)?\s*([\s\S]+?)```", text)
+    if block:
+        try:
+            return json.loads(block.group(1).strip())
+        except Exception:
+            pass
+    match = re.search(r"(\[[\s\S]*\])", text)
+    if match:
+        try:
+            return json.loads(match.group(1))
+        except Exception:
+            pass
+    return []
 
-        gaps_count     = len(study_ctx.get("knowledge_gaps", []))
-        deadline_count = len(study_ctx.get("upcoming_deadlines", []))
-        mastery_count  = len(study_ctx.get("mastery", []))
 
-        prompt = (
-            f"Student has {gaps_count} knowledge gaps, "
-            f"{deadline_count} upcoming deadlines, and {mastery_count} mastered concepts.\n\n"
-            f"Context:\n{context_text[:2000]}"
+# ---------------------------------------------------------------------------
+# GET /study-recommendations
+# ---------------------------------------------------------------------------
+
+@router.get("/study-recommendations")
+def study_recommendations() -> dict[str, Any]:
+    rt = get_runtime()
+    learner_id = rt.learner_id
+
+    try:
+        from backend.agents.query_agent import QueryAgent
+        agent = QueryAgent(learner_id=learner_id)
+        result = agent.recommend_study_topics()
+        # result has keys: answer, sources, used_memory, intent
+        # Parse answer as a JSON list of recommendations if possible
+        answer_text = result.get("answer", "")
+        if isinstance(answer_text, dict):
+            # _llm returns a dict; extract text
+            answer_text = (
+                answer_text.get("response")
+                or answer_text.get("text")
+                or answer_text.get("answer")
+                or str(answer_text)
+            )
+
+        recommendations = _extract_json_list(str(answer_text))
+        if not isinstance(recommendations, list):
+            recommendations = [{"topic": str(answer_text), "priority": "medium"}]
+
+        return {
+            "recommendations": recommendations,
+            "sources": result.get("sources", []),
+            "used_memory": result.get("used_memory", False),
+        }
+    except Exception as exc:
+        logger.warning("QueryAgent failed, falling back to direct LLM: %s", exc)
+
+    # Fallback: direct LLM call with memory context from DB
+    try:
+        gaps = db.query(
+            """
+            SELECT content, subject->>'topic' AS topic, subject->>'course_ref' AS course_ref
+            FROM memory_records
+            WHERE learner_id = %s AND signal_type = 'gap' AND status = 'active'
+            ORDER BY updated_at DESC LIMIT 20
+            """,
+            (learner_id,),
         )
+        deadlines = db.query(
+            """
+            SELECT content, subject->>'topic' AS topic, subject->>'course_ref' AS course_ref
+            FROM memory_records
+            WHERE learner_id = %s AND signal_type = 'goal' AND status = 'active'
+            ORDER BY updated_at DESC LIMIT 10
+            """,
+            (learner_id,),
+        )
+        mastery = db.query(
+            """
+            SELECT content, subject->>'topic' AS topic, subject->>'course_ref' AS course_ref
+            FROM memory_records
+            WHERE learner_id = %s AND signal_type = 'mastery' AND status = 'active'
+            ORDER BY updated_at DESC LIMIT 10
+            """,
+            (learner_id,),
+        )
+    except Exception as exc:
+        logger.error("DB query failed in study-recommendations: %s", exc)
+        raise HTTPException(status_code=500, detail=str(exc))
 
+    prompt = (
+        f"Student has {len(gaps)} knowledge gaps, "
+        f"{len(deadlines)} goal/deadline records, and {len(mastery)} mastered concepts.\n\n"
+        "Knowledge Gaps:\n"
+        + "\n".join(
+            f"- {g.get('topic', '')} ({g.get('course_ref', '')}): {g.get('content', '')}"
+            for g in gaps[:10]
+        )
+        + "\n\nUpcoming Goals/Deadlines:\n"
+        + "\n".join(
+            f"- {d.get('topic', '')} ({d.get('course_ref', '')}): {d.get('content', '')}"
+            for d in deadlines[:5]
+        )
+        + "\n\nMastered Concepts:\n"
+        + "\n".join(
+            f"- {m.get('topic', '')} ({m.get('course_ref', '')}): {m.get('content', '')}"
+            for m in mastery[:5]
+        )
+    )
+
+    try:
         result = createai_client.chat_query(
             message=prompt,
-            model_provider="aws",
-            model_name="claude3_5_sonnet",
             system_prompt=_STUDY_COACH_SYSTEM,
         )
-
-        response_text = (
-            result.get("response")
-            or result.get("text")
-            or result.get("answer")
-            or "[]"
-        )
-
-        # Try to parse as JSON
-        import json, re
-        recommendations = []
-        try:
-            recommendations = json.loads(response_text)
-        except Exception:
-            block = re.search(r"```(?:json)?\s*([\s\S]+?)```", response_text)
-            if block:
-                try:
-                    recommendations = json.loads(block.group(1).strip())
-                except Exception:
-                    pass
-            if not recommendations:
-                match = re.search(r"(\[[\s\S]*\])", response_text)
-                if match:
-                    try:
-                        recommendations = json.loads(match.group(1))
-                    except Exception:
-                        pass
-
-        if not isinstance(recommendations, list):
-            recommendations = []
-
-        ctx.send_json(200, {
-            "status":          "ok",
-            "recommendations": recommendations,
-            "context_summary": {
-                "knowledge_gaps":     gaps_count,
-                "upcoming_deadlines": deadline_count,
-                "mastered_concepts":  mastery_count,
-            },
-        })
     except Exception as exc:
-        ctx.send_json(500, {"error": str(exc)})
+        logger.error("LLM call failed in study-recommendations: %s", exc)
+        raise HTTPException(status_code=502, detail=f"LLM call failed: {exc}")
+
+    response_text = (
+        result.get("response")
+        or result.get("text")
+        or result.get("answer")
+        or "[]"
+    )
+    recommendations = _extract_json_list(response_text)
+    if not isinstance(recommendations, list):
+        recommendations = []
+
+    return {
+        "recommendations": recommendations,
+        "context_summary": {
+            "knowledge_gaps": len(gaps),
+            "upcoming_goals": len(deadlines),
+            "mastered_concepts": len(mastery),
+        },
+    }
 
 
-def handle_infer_from_chat(ctx: RequestContext) -> None:
-    body = ctx.read_body()
-    user_message      = str(body.get("user_message", "")).strip()
-    assistant_response = str(body.get("assistant_response", "")).strip()
-    session_id        = body.get("session_id") or None
+# ---------------------------------------------------------------------------
+# POST /infer-from-chat
+# ---------------------------------------------------------------------------
 
-    if not user_message or not assistant_response:
-        ctx.send_json(400, {"error": "user_message and assistant_response are required"})
-        return
+@router.post("/infer-from-chat")
+def infer_from_chat(body: InferFromChatRequest) -> dict[str, Any]:
+    rt = get_runtime()
+    learner_id = rt.learner_id
 
     try:
-        from backend.agents import InteractionAgent
-        agent = InteractionAgent()
-        records = agent.infer_from_chat(
-            user_message=user_message,
-            assistant_response=assistant_response,
-            session_id=session_id,
+        db.execute(
+            """
+            INSERT INTO signal_queue (learner_id, source_event, source_content, source_metadata)
+            VALUES (%s, 'chat_session', %s, %s::jsonb)
+            """,
+            (
+                learner_id,
+                f"user: {body.user_message}\nassistant: {body.assistant_response}",
+                json.dumps({"session_id": body.session_id or ""}),
+            ),
         )
-
-        saved: list[dict] = []
-        errors: list[str] = []
-
-        for rec in records:
-            try:
-                saved_record = ctx.memory_service.upsert_record(
-                    domain=rec.domain,
-                    schema_type=rec.schema_type,
-                    source="chat",
-                    source_id=rec.source_id,
-                    title=rec.title,
-                    structured=rec.structured,
-                    summary=rec.summary,
-                    tags=rec.tags,
-                    confidence=rec.confidence,
-                )
-                saved.append(saved_record)
-            except Exception as exc:
-                errors.append(str(exc))
-
-        ctx.send_json(200, {
-            "status":   "ok",
-            "inferred": [r.to_dict() for r in records],
-            "saved":    saved,
-            "errors":   errors,
-        })
     except Exception as exc:
-        ctx.send_json(500, {"error": str(exc)})
+        logger.error("Failed to queue chat exchange: %s", exc)
+        raise HTTPException(status_code=500, detail=f"Queue failed: {exc}")
+
+    return {"queued": True}
+
+
+# ---------------------------------------------------------------------------
+# POST /process-queue
+# ---------------------------------------------------------------------------
+
+@router.post("/process-queue")
+def process_queue() -> dict[str, Any]:
+    rt = get_runtime()
+    learner_id = rt.learner_id
+
+    try:
+        from backend.agents.extraction_agent import ExtractionAgent
+        agent = ExtractionAgent(learner_id=learner_id)
+        processed = agent.process_queue()
+        return {"processed": processed}
+    except Exception as exc:
+        logger.error("process_queue failed: %s", exc)
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+# ---------------------------------------------------------------------------
+# GET /audit
+# ---------------------------------------------------------------------------
+
+@router.get("/audit")
+def run_audit() -> dict[str, Any]:
+    rt = get_runtime()
+    learner_id = rt.learner_id
+
+    try:
+        from backend.agents.audit_agent import AuditAgent
+        agent = AuditAgent(learner_id=learner_id)
+        summary = agent.run_audit()
+        return summary
+    except Exception as exc:
+        logger.error("run_audit failed: %s", exc)
+        # Fallback: basic audit from DB
+        logger.warning("AuditAgent failed, running basic audit: %s", exc)
+        return _basic_audit(learner_id)
+
+
+def _basic_audit(learner_id: str) -> dict[str, Any]:
+    """Fallback audit that queries DB directly."""
+    try:
+        counts = db.query(
+            """
+            SELECT signal_type, status, COUNT(*) AS cnt
+            FROM memory_records
+            WHERE learner_id = %s
+            GROUP BY signal_type, status
+            ORDER BY signal_type, status
+            """,
+            (learner_id,),
+        )
+        queue_pending = db.query_one(
+            "SELECT COUNT(*) AS cnt FROM signal_queue WHERE learner_id = %s AND status = 'pending'",
+            (learner_id,),
+        )
+        return {
+            "learner_id": learner_id,
+            "record_counts_by_type_status": [dict(r) for r in counts],
+            "queue_pending": int((queue_pending or {}).get("cnt", 0)),
+        }
+    except Exception as exc:
+        return {"error": str(exc)}

@@ -1,94 +1,171 @@
+"""
+FastAPI router for Canvas LMS integration.
+Prefix: /api
+"""
 from __future__ import annotations
 
-import os
-from . import RequestContext, Router
+import logging
+from typing import Any
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
+
 from backend.canvas_adapter import CanvasAdapter, CanvasError
+from backend.runtime import get_runtime
 
-router = Router()
+logger = logging.getLogger(__name__)
 
-
-def _register(r: Router) -> None:
-    r.add("GET",  "/api/integrations/canvas/courses", handle_courses)
-    r.add("POST", "/api/integrations/canvas/sync",    handle_sync)
-    r.add("POST", "/api/agents/canvas-sync",          handle_sync)  # alias
+router = APIRouter(prefix="/api", tags=["canvas"])
 
 
-def _get_canvas_adapter() -> CanvasAdapter:
-    canvas_url   = os.getenv("CANVAS_BASE_URL", "").strip()
-    canvas_token = os.getenv("CANVAS_TOKEN", "").strip()
-    if not canvas_url or not canvas_token:
-        raise RuntimeError("CANVAS_BASE_URL and CANVAS_TOKEN must be set in environment")
-    return CanvasAdapter(canvas_url, canvas_token)
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def _get_adapter() -> CanvasAdapter | None:
+    rt = get_runtime()
+    if not rt.canvas_base_url or not rt.canvas_token:
+        return None
+    return CanvasAdapter(rt.canvas_base_url, rt.canvas_token)
 
 
-def handle_courses(ctx: RequestContext) -> None:
+# ---------------------------------------------------------------------------
+# Request / response models
+# ---------------------------------------------------------------------------
+
+class SyncRequest(BaseModel):
+    course_ids: list[str] | None = None
+
+
+# ---------------------------------------------------------------------------
+# GET /integrations/canvas/courses
+# ---------------------------------------------------------------------------
+
+@router.get("/integrations/canvas/courses")
+def list_courses() -> dict[str, Any]:
+    adapter = _get_adapter()
+    if adapter is None:
+        return {"courses": []}
     try:
-        adapter = _get_canvas_adapter()
         courses = adapter.get_courses()
-        ctx.send_json(200, {
+        return {
             "courses": [
                 {
-                    "id":             str(c.get("id", "")),
-                    "name":           c.get("name") or c.get("course_code", ""),
-                    "course_code":    c.get("course_code", ""),
+                    "id": str(c.get("id", "")),
+                    "name": c.get("name") or c.get("course_code", ""),
+                    "course_code": c.get("course_code", ""),
                     "workflow_state": c.get("workflow_state", ""),
+                    "term": (c.get("term") or {}).get("name", ""),
                 }
                 for c in courses
             ]
-        })
-    except RuntimeError as exc:
-        ctx.send_json(400, {"error": str(exc)})
+        }
     except CanvasError as exc:
-        ctx.send_json(502, {"error": f"Canvas API error: {exc}"})
-
-
-def handle_sync(ctx: RequestContext) -> None:
-    try:
-        adapter = _get_canvas_adapter()
-    except RuntimeError as exc:
-        ctx.send_json(400, {"error": str(exc)})
-        return
-
-    # Block sync if the canvas-lms integration is disabled
-    canvas_grant = ctx.grant_store.get(
-        user_id=ctx.owner_user_id,
-        client_id="canvas-lms",
-    )
-    if canvas_grant and not canvas_grant.enabled:
-        ctx.send_json(403, {"error": "Canvas LMS integration is disabled. Enable it in Connected Apps to sync."})
-        return
-
-    body = ctx.read_body()
-    course_ids = body.get("course_ids")
-    if course_ids is not None and not isinstance(course_ids, list):
-        ctx.send_json(400, {"error": "course_ids must be a list of strings"})
-        return
-
-    try:
-        from backend.agents import LMSAgent
-        agent  = LMSAgent()
-        result = agent.sync(
-            adapter,
-            ctx.memory_service,
-            course_ids=[str(c) for c in course_ids] if course_ids else None,
-        )
-        # Record access
-        ctx.grant_store.record_memory_access(
-            user_id=ctx.owner_user_id,
-            client_id="canvas-lms",
-        )
-        ctx.memory_service.store.log_access(
-            learner_id=ctx.memory_service.learner_id,
-            app_id="canvas-agent",
-            action="sync",
-            details=(
-                f"saved:{result.saved},"
-                f"skipped:{result.skipped},"
-                f"courses:{len(result.course_ids)}"
-            ),
-        )
-        ctx.send_json(200, {"status": "ok", "sync": result.to_dict()})
-    except CanvasError as exc:
-        ctx.send_json(502, {"error": f"Canvas API error: {exc}"})
+        logger.error("Canvas API error listing courses: %s", exc)
+        raise HTTPException(status_code=502, detail=f"Canvas API error: {exc}")
     except Exception as exc:
-        ctx.send_json(500, {"error": str(exc)})
+        logger.error("Unexpected error listing courses: %s", exc)
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+# ---------------------------------------------------------------------------
+# POST /integrations/canvas/sync
+# ---------------------------------------------------------------------------
+
+@router.post("/integrations/canvas/sync")
+@router.post("/agents/canvas-sync")
+def sync_canvas(body: SyncRequest | None = None) -> dict[str, Any]:
+    adapter = _get_adapter()
+    if adapter is None:
+        raise HTTPException(
+            status_code=400,
+            detail="CANVAS_BASE_URL and CANVAS_TOKEN must be configured",
+        )
+
+    rt = get_runtime()
+    course_ids = body.course_ids if body else None
+
+    try:
+        from backend.services.canvas_sync import sync_all
+        result = sync_all(
+            learner_id=rt.learner_id,
+            adapter=adapter,
+            course_ids=course_ids,
+        )
+        return result
+    except ImportError:
+        # Fallback: basic sync via CanvasAdapter
+        logger.warning("canvas_sync service not available, falling back to basic sync")
+        return _basic_sync(rt.learner_id, adapter, course_ids)
+    except CanvasError as exc:
+        logger.error("Canvas API error during sync: %s", exc)
+        raise HTTPException(status_code=502, detail=f"Canvas API error: {exc}")
+    except Exception as exc:
+        logger.error("Canvas sync failed: %s", exc)
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+def _basic_sync(
+    learner_id: str,
+    adapter: CanvasAdapter,
+    course_ids: list[str] | None,
+) -> dict[str, Any]:
+    """Minimal fallback sync that just fetches courses and assignments."""
+    saved = 0
+    skipped = 0
+    errors: list[str] = []
+
+    try:
+        courses = adapter.get_courses()
+    except Exception as exc:
+        return {"saved": 0, "skipped": 0, "errors": [f"Failed to fetch courses: {exc}"]}
+
+    for course in courses:
+        cid = str(course.get("id", ""))
+        if course_ids and cid not in course_ids:
+            skipped += 1
+            continue
+        try:
+            from backend import db
+            import json as _json
+            import hashlib
+
+            course_name = course.get("name", "")
+            content = _json.dumps(course, ensure_ascii=False)
+            content_hash = hashlib.md5(content.encode()).hexdigest()
+
+            existing = db.query_one(
+                """
+                SELECT id FROM canvas_documents
+                WHERE learner_id = %s AND course_id = %s AND content_type = 'course'
+                  AND content_hash = %s
+                """,
+                (learner_id, cid, content_hash),
+            )
+            if existing:
+                skipped += 1
+                continue
+
+            db.execute(
+                """
+                INSERT INTO canvas_documents
+                    (learner_id, course_id, course_name, content_type, title,
+                     content_hash, extracted_text, word_count)
+                VALUES (%s, %s, %s, 'course', %s, %s, %s, %s)
+                ON CONFLICT DO NOTHING
+                """,
+                (
+                    learner_id,
+                    cid,
+                    course_name,
+                    course_name,
+                    content_hash,
+                    content[:500],
+                    len(content.split()),
+                ),
+            )
+            saved += 1
+        except Exception as exc:
+            errors.append(f"Course {cid}: {exc}")
+
+    return {"saved": saved, "skipped": skipped, "errors": errors}

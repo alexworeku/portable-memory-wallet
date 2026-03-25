@@ -3,40 +3,142 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Study Intelligence &mdash; Learner Profile</title>
+  <title>Learner Link</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <div id="app">
-    <!-- Sidebar -->
-    <nav id="sidebar">
-      <div class="brand">Study Intelligence</div>
-      <ul class="nav-list">
-        <li><a data-view="dashboard">Dashboard</a></li>
-        <li><a data-view="academic">Academic</a></li>
-        <li><a data-view="career">Career</a></li>
-        <li><a data-view="profile">Profile</a></li>
-        <li><a href="/chat.html">AI Study Buddy</a></li>
-        <li><a href="/connected-apps">Connected Apps</a></li>
-      </ul>
-      <div class="sidebar-bottom">
-        <button id="sync-btn">Sync Canvas</button>
-        <div id="sync-status"></div>
-      </div>
-    </nav>
 
-    <!-- Main content area -->
-    <main id="main">
-      <div id="topbar">
-        <div id="breadcrumb">Dashboard</div>
-        <div id="topbar-actions"></div>
-      </div>
-      <div id="content">
-        <!-- Rendered by app.js -->
-      </div>
-    </main>
+<div class="app">
+
+  <!-- ── Sidebar ──────────────────────────────── -->
+  <div class="sidebar">
+    <div class="logo">
+      Learner Link
+      <span id="logo-sub">Learning portfolio</span>
+    </div>
+
+    <div class="nav-item active" data-view="chat">
+      <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+        <path d="M2 3h12v8H9l-3 2.5V11H2z" stroke-linejoin="round"/>
+      </svg>
+      Ask anything
+    </div>
+    <div class="nav-item" data-view="dashboard">
+      <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+        <rect x="2" y="2" width="5" height="5" rx="1"/>
+        <rect x="9" y="2" width="5" height="5" rx="1"/>
+        <rect x="2" y="9" width="5" height="5" rx="1"/>
+        <rect x="9" y="9" width="5" height="5" rx="1"/>
+      </svg>
+      Dashboard
+    </div>
+    <div class="nav-item" data-view="courses">
+      <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+        <path d="M2 4l6-2 6 2v8l-6 2-6-2z"/><path d="M8 2v10"/>
+      </svg>
+      Courses
+    </div>
+    <div class="nav-item" data-view="memory">
+      <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+        <circle cx="8" cy="8" r="6"/><path d="M8 5v3l2 1.5"/>
+      </svg>
+      My memory
+    </div>
+    <div class="nav-item" data-view="apps">
+      <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+        <circle cx="5" cy="8" r="2"/>
+        <circle cx="11" cy="5" r="2"/>
+        <circle cx="11" cy="11" r="2"/>
+        <path d="M7 7.2l2-1.4M7 8.8l2 1.4"/>
+      </svg>
+      Connected apps
+    </div>
+
+    <div class="sync-status" id="sync-status-bar" style="display:none">
+      <button id="sync-btn" class="sync-trigger" title="Sync Canvas">
+        <span class="sync-dot" id="sync-dot"></span>
+        <span id="sync-label">Sync Canvas</span>
+      </button>
+    </div>
   </div>
 
-  <script src="/app.js"></script>
+  <!-- ── Main ─────────────────────────────────── -->
+  <div class="main">
+
+    <!-- CHAT -->
+    <div class="view active" id="view-chat">
+      <div class="topbar">
+        <span class="topbar-title">Ask anything</span>
+        <span class="badge badge-neutral" id="memory-live-badge" style="display:none">● Memory live</span>
+      </div>
+      <div class="chat-area" id="chat-area">
+        <div class="chat-welcome" id="chat-welcome">
+          <div class="welcome-title">How can I help?</div>
+          <div class="welcome-chips">
+            <button class="prompt-chip" onclick="usePrompt(this)">What should I focus on this week?</button>
+            <button class="prompt-chip" onclick="usePrompt(this)">Help me understand a topic I'm struggling with</button>
+            <button class="prompt-chip" onclick="usePrompt(this)">I want to improve my grades this semester</button>
+            <button class="prompt-chip" onclick="usePrompt(this)">What are my strengths as a learner?</button>
+          </div>
+        </div>
+      </div>
+      <div class="chat-input-row">
+        <input id="chat-input" type="text" placeholder="Ask me anything…" autocomplete="off" />
+        <button id="chat-send" onclick="sendChat()">Send</button>
+      </div>
+    </div>
+
+    <!-- DASHBOARD -->
+    <div class="view" id="view-dashboard">
+      <div class="topbar">
+        <span class="topbar-title">Dashboard</span>
+        <span class="badge badge-neutral" id="dash-week-badge">—</span>
+      </div>
+      <div class="content-pad" id="dash-content">
+        <div class="loading-block"></div>
+      </div>
+    </div>
+
+    <!-- COURSES -->
+    <div class="view" id="view-courses">
+      <div class="topbar">
+        <span class="topbar-title">Courses</span>
+        <span class="badge badge-neutral" id="courses-badge">—</span>
+      </div>
+      <div class="content-pad" id="courses-content">
+        <div class="loading-block"></div>
+      </div>
+    </div>
+
+    <!-- MEMORY -->
+    <div class="view" id="view-memory">
+      <div class="topbar">
+        <span class="topbar-title">My memory</span>
+        <div style="display:flex;gap:6px;align-items:center">
+          <div id="memory-badges"></div>
+          <button class="icon-btn" onclick="refreshMemory()" title="Refresh">↻</button>
+          <button class="icon-btn icon-btn-danger" onclick="clearAllMemory()" title="Clear all memory">Clear all</button>
+        </div>
+      </div>
+      <div class="content-pad" id="memory-content">
+        <div class="loading-block"></div>
+      </div>
+    </div>
+
+    <!-- CONNECTED APPS -->
+    <div class="view" id="view-apps">
+      <div class="topbar">
+        <span class="topbar-title">Connected apps</span>
+        <span class="badge badge-neutral" id="apps-badge">—</span>
+      </div>
+      <div class="content-pad" id="apps-content">
+        <div class="loading-block"></div>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<script src="/app.js"></script>
 </body>
 </html>

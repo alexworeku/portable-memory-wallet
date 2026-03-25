@@ -1,89 +1,94 @@
+"""
+FastAPI router for connected apps / integration grants.
+Prefix: /api
+"""
 from __future__ import annotations
 
-from . import RequestContext, Router
-from backend.grant_store import (
-    normalize_access_profile,
-    normalize_cedar_permissions,
-)
-from backend.utils import utc_now_iso
+import logging
+from typing import Any
 
-router = Router()
+from fastapi import APIRouter, HTTPException
 
+from backend import grant_store
+from backend.models import UpdateGrant
+from backend.runtime import get_runtime
 
-def _register(r: Router) -> None:
-    r.add("GET",    "/api/health",              handle_health)
-    r.add("GET",    "/api/wallet/apps",         handle_list_apps)
-    r.add("GET",    "/api/wallet/apps/{id}",    handle_get_app)
-    r.add("PATCH",  "/api/wallet/apps/{id}",    handle_patch_app)
-    r.add("DELETE", "/api/wallet/apps/{id}",    handle_delete_app)
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/api", tags=["wallet"])
 
 
-def handle_health(ctx: RequestContext) -> None:
-    ctx.send_json(200, {"status": "ok", "service": "study-intelligence"})
+def _owner_user_id() -> str:
+    return get_runtime().owner_user_id
 
 
-def _grant_to_app(grant) -> dict:
-    """Convert an IntegrationGrantRecord into the shape the frontend expects."""
-    return {
-        "app_id":                grant.client_id,
-        "client_id":             grant.client_id,
-        "grant_id":              grant.grant_id,
-        "user_id":               grant.user_id,
-        "scopes":                list(grant.scopes),
-        "enabled":               grant.enabled,
-        "app_access_profile":    grant.app_access_profile,
-        "cedar_permissions":     grant.cedar_permissions,
-        "last_memory_access_at": grant.last_memory_access_at,
-        "access_expires_at":     grant.access_expires_at,
-        "created_at":            grant.created_at,
-        "updated_at":            grant.updated_at,
-    }
+def _serialize_grant(row: dict[str, Any]) -> dict[str, Any]:
+    """Normalise a DB grant row for API responses."""
+    result = dict(row)
+    for k, v in result.items():
+        if hasattr(v, "isoformat"):
+            result[k] = v.isoformat()
+        elif hasattr(v, "hex"):  # UUID
+            result[k] = str(v)
+    return result
 
 
-def handle_list_apps(ctx: RequestContext) -> None:
-    grants = ctx.grant_store.list(user_id=ctx.owner_user_id)
-    apps = [_grant_to_app(g) for g in grants]
-    ctx.send_json(200, {"apps": apps})
+# ---------------------------------------------------------------------------
+# GET /wallet/apps
+# ---------------------------------------------------------------------------
+
+@router.get("/wallet/apps")
+def list_apps() -> dict[str, Any]:
+    owner_id = _owner_user_id()
+    grants = grant_store.list_grants(user_id=owner_id)
+    return {"apps": [_serialize_grant(g) for g in grants]}
 
 
-def handle_get_app(ctx: RequestContext) -> None:
-    app_id = ctx.path_params.get("id", "")
-    grant  = ctx.grant_store.get(user_id=ctx.owner_user_id, client_id=app_id)
+# ---------------------------------------------------------------------------
+# GET /wallet/apps/{client_id}
+# ---------------------------------------------------------------------------
+
+@router.get("/wallet/apps/{client_id}")
+def get_app(client_id: str) -> dict[str, Any]:
+    grant = grant_store.get_grant(client_id=client_id)
     if grant is None:
-        ctx.send_json(404, {"error": "App not found"})
-        return
-    ctx.send_json(200, {"app": _grant_to_app(grant)})
+        raise HTTPException(status_code=404, detail="App not found")
+    return {"app": _serialize_grant(grant)}
 
 
-def handle_patch_app(ctx: RequestContext) -> None:
-    app_id = ctx.path_params.get("id", "")
-    body   = ctx.read_body()
+# ---------------------------------------------------------------------------
+# PATCH /wallet/apps/{client_id}
+# ---------------------------------------------------------------------------
 
-    enabled           = bool(body["enabled"]) if "enabled" in body else None
-    cedar_permissions = body.get("cedar_permissions")
-    access_expires_at = str(body["access_expires_at"]).strip() if body.get("access_expires_at") else None
+@router.patch("/wallet/apps/{client_id}")
+def update_app(client_id: str, body: UpdateGrant) -> dict[str, Any]:
+    existing = grant_store.get_grant(client_id=client_id)
+    if existing is None:
+        raise HTTPException(status_code=404, detail="App not found")
 
-    if cedar_permissions is not None and not isinstance(cedar_permissions, dict):
-        ctx.send_json(400, {"error": "cedar_permissions must be an object"})
-        return
+    update_kwargs: dict[str, Any] = {}
+    if body.enabled is not None:
+        update_kwargs["enabled"] = body.enabled
+    if body.cedar_permissions is not None:
+        update_kwargs["cedar_permissions"] = body.cedar_permissions
+    if body.access_expires_at is not None:
+        update_kwargs["access_expires_at"] = body.access_expires_at.isoformat()
+    if body.app_access_profile is not None:
+        update_kwargs["app_access_profile"] = body.app_access_profile
 
-    record = ctx.grant_store.update_management(
-        user_id=ctx.owner_user_id,
-        client_id=app_id,
-        enabled=enabled,
-        access_expires_at=access_expires_at,
-        cedar_permissions=cedar_permissions,
-    )
-    if record is None:
-        ctx.send_json(404, {"error": "App not found"})
-        return
-    ctx.send_json(200, {"app": _grant_to_app(record)})
+    updated = grant_store.update_grant(client_id=client_id, **update_kwargs)
+    if updated is None:
+        raise HTTPException(status_code=500, detail="Update failed")
+    return {"app": _serialize_grant(updated)}
 
 
-def handle_delete_app(ctx: RequestContext) -> None:
-    app_id  = ctx.path_params.get("id", "")
-    revoked = ctx.grant_store.revoke_by_client(
-        user_id=ctx.owner_user_id,
-        client_id=app_id,
-    )
-    ctx.send_json(200, {"revoked": revoked, "app_id": app_id})
+# ---------------------------------------------------------------------------
+# DELETE /wallet/apps/{client_id}
+# ---------------------------------------------------------------------------
+
+@router.delete("/wallet/apps/{client_id}")
+def revoke_app(client_id: str) -> dict[str, Any]:
+    revoked = grant_store.revoke_grant(client_id=client_id)
+    if not revoked:
+        raise HTTPException(status_code=404, detail="App not found")
+    return {"ok": True}

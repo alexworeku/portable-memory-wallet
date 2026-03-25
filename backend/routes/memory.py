@@ -1,134 +1,284 @@
+"""
+FastAPI router for memory signal records.
+Prefix: /api/memory
+"""
 from __future__ import annotations
 
-from . import RequestContext, Router
+import json
+import logging
+from typing import Any
 
-router = Router()
+from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import JSONResponse
+
+from backend import db
+from backend.models import CreateMemoryRecord, UpdateMemoryRecord
+from backend.runtime import get_runtime
+from backend.services.embeddings import get_embedding
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/api/memory", tags=["memory"])
 
 
-def _register(r: Router) -> None:
-    r.add("GET",    "/api/memory/records",              handle_list)
-    r.add("POST",   "/api/memory/records",              handle_create)
-    r.add("GET",    "/api/memory/records/{id}",         handle_get)
-    r.add("PUT",    "/api/memory/records/{id}",         handle_update)
-    r.add("DELETE", "/api/memory/records/{id}",         handle_delete)
-    r.add("POST",   "/api/memory/records/{id}/verify",  handle_verify)
-    r.add("GET",    "/api/memory/search",               handle_search)
-    r.add("GET",    "/api/memory/gaps",                 handle_gaps)
-    r.add("GET",    "/api/memory/deadlines",            handle_deadlines)
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def _learner_id() -> str:
+    return get_runtime().learner_id
 
 
-def handle_list(ctx: RequestContext) -> None:
-    domain      = ctx.qget("domain") or None
-    schema_type = ctx.qget("schema_type") or None
-    try:
-        limit  = int(ctx.qget("limit", "50"))
-        offset = int(ctx.qget("offset", "0"))
-    except ValueError:
-        ctx.send_json(400, {"error": "limit and offset must be integers"})
-        return
-    records = ctx.memory_service.list_records(
-        domain=domain,
-        schema_type=schema_type,
-        limit=limit,
-        offset=offset,
+_MEMORY_COLS = (
+    "id, learner_id, signal_type, subject, content, evidence, "
+    "confidence, durability, source, status, tags, "
+    "created_at, updated_at, decayed_at, last_reviewed_at"
+)
+
+
+def _row_to_dict(row: dict[str, Any]) -> dict[str, Any]:
+    """Normalise a memory_records row for JSON serialisation."""
+    if row is None:
+        return {}
+    result = dict(row)
+    # Drop embedding — numpy array, not serialisable
+    result.pop("embedding", None)
+    # Parse JSONB if returned as string
+    for field in ("subject",):
+        if isinstance(result.get(field), str):
+            try:
+                result[field] = json.loads(result[field])
+            except (json.JSONDecodeError, TypeError):
+                pass
+    # Convert UUID / datetime to str
+    for k, v in list(result.items()):
+        if hasattr(v, "isoformat"):
+            result[k] = v.isoformat()
+        elif hasattr(v, "hex") and not isinstance(v, (int, float)):
+            result[k] = str(v)
+    return result
+
+
+# ---------------------------------------------------------------------------
+# GET /records  (and GET /signals as alias)
+# ---------------------------------------------------------------------------
+
+@router.get("/records")
+@router.get("/signals")
+def list_records(
+    signal_type: str | None = Query(default=None),
+    domain: str | None = Query(default=None),
+    status: str = Query(default="active"),
+    limit: int = Query(default=50, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+) -> dict[str, Any]:
+    learner_id = _learner_id()
+
+    conditions = ["learner_id = %s", "status = %s"]
+    params: list[Any] = [learner_id, status]
+
+    if signal_type:
+        conditions.append("signal_type = %s")
+        params.append(signal_type)
+
+    if domain:
+        conditions.append("subject->>'domain' = %s")
+        params.append(domain)
+
+    where = " AND ".join(conditions)
+
+    count_row = db.query_one(
+        f"SELECT COUNT(*) AS total FROM memory_records WHERE {where}",
+        tuple(params),
     )
-    ctx.send_json(200, {"count": len(records), "records": records})
+    total = int(count_row["total"]) if count_row else 0
+
+    rows = db.query(
+        f"""
+        SELECT {_MEMORY_COLS} FROM memory_records
+        WHERE {where}
+        ORDER BY updated_at DESC
+        LIMIT %s OFFSET %s
+        """,
+        tuple(params) + (limit, offset),
+    )
+    return {"records": [_row_to_dict(r) for r in rows], "total": total}
 
 
-def handle_create(ctx: RequestContext) -> None:
-    body = ctx.read_body()
-    domain      = str(body.get("domain", "")).strip()
-    schema_type = str(body.get("schema_type", "")).strip()
-    title       = str(body.get("title", "")).strip()
-    if not domain or not schema_type or not title:
-        ctx.send_json(400, {"error": "domain, schema_type, and title are required"})
-        return
+# ---------------------------------------------------------------------------
+# POST /records
+# ---------------------------------------------------------------------------
+
+@router.post("/records", status_code=201)
+def create_record(body: CreateMemoryRecord) -> dict[str, Any]:
+    learner_id = _learner_id()
+
+    subject_json = json.dumps(body.subject.model_dump())
+    tags = list(body.tags)
+
+    # Generate embedding from content (stored as vector, skip if unavailable)
+    embedding: list[float] = []
     try:
-        record = ctx.memory_service.create_record(
-            domain=domain,
-            schema_type=schema_type,
-            source=str(body.get("source", "manual")),
-            source_id=body.get("source_id") or None,
-            title=title,
-            structured=body.get("structured") if isinstance(body.get("structured"), dict) else {},
-            summary=str(body.get("summary", "")),
-            tags=[str(t) for t in (body.get("tags") or []) if t],
-            confidence=float(body.get("confidence", 0.8)),
-            verified_by_student=bool(body.get("verified_by_student", False)),
-            valid_until=body.get("valid_until") or None,
-        )
-        ctx.send_json(200, {"record": record, "status": "created"})
-    except (ValueError, Exception) as exc:
-        ctx.send_json(400, {"error": str(exc)})
-
-
-def handle_get(ctx: RequestContext) -> None:
-    record_id = ctx.path_params.get("id", "")
-    record = ctx.memory_service.get_record(record_id=record_id)
-    if record is None:
-        ctx.send_json(404, {"error": "Record not found"})
-        return
-    ctx.send_json(200, {"record": record})
-
-
-def handle_update(ctx: RequestContext) -> None:
-    record_id = ctx.path_params.get("id", "")
-    body = ctx.read_body()
-    # Allow updating any of these fields
-    allowed = {"domain", "schema_type", "title", "structured", "summary", "tags",
-               "confidence", "verified_by_student", "valid_until", "source"}
-    fields = {k: v for k, v in body.items() if k in allowed}
-    if not fields:
-        ctx.send_json(400, {"error": "No updatable fields provided"})
-        return
-    try:
-        record = ctx.memory_service.update_record(record_id=record_id, **fields)
-        ctx.send_json(200, {"record": record, "status": "updated"})
+        embedding = get_embedding(body.content)
     except Exception as exc:
-        ctx.send_json(400, {"error": str(exc)})
+        logger.warning("Embedding generation failed: %s", exc)
+
+    if embedding:
+        emb_sql = "%s::vector"
+        emb_val: Any = str(embedding)
+    else:
+        emb_sql = "NULL"
+        emb_val = None
+
+    row = db.query_one(
+        f"""
+        INSERT INTO memory_records
+            (learner_id, signal_type, subject, content, evidence,
+             confidence, durability, source, status, tags, embedding)
+        VALUES
+            (%s, %s, %s::jsonb, %s, %s,
+             %s, %s, %s, 'active', %s, {emb_sql})
+        RETURNING id, learner_id, signal_type, subject, content, evidence,
+                  confidence, durability, source, status, tags,
+                  created_at, updated_at, decayed_at, last_reviewed_at
+        """,
+        (
+            learner_id,
+            body.signal_type,
+            subject_json,
+            body.content,
+            body.evidence,
+            body.confidence,
+            body.durability,
+            body.source,
+            tags,
+            *([emb_val] if embedding else []),
+        ),
+    )
+    if row is None:
+        raise HTTPException(status_code=500, detail="Insert failed")
+    return {"record": _row_to_dict(row)}
 
 
-def handle_delete(ctx: RequestContext) -> None:
-    record_id = ctx.path_params.get("id", "")
-    deleted = ctx.memory_service.delete_record(record_id=record_id)
-    ctx.send_json(200, {"deleted": deleted, "id": record_id})
+# ---------------------------------------------------------------------------
+# GET /records/{id}
+# ---------------------------------------------------------------------------
+
+@router.get("/records/{record_id}")
+def get_record(record_id: str) -> dict[str, Any]:
+    learner_id = _learner_id()
+    row = db.query_one(
+        f"SELECT {_MEMORY_COLS} FROM memory_records WHERE id = %s AND learner_id = %s",
+        (record_id, learner_id),
+    )
+    if row is None:
+        raise HTTPException(status_code=404, detail="Record not found")
+    return {"record": _row_to_dict(row)}
 
 
-def handle_verify(ctx: RequestContext) -> None:
-    record_id = ctx.path_params.get("id", "")
+# ---------------------------------------------------------------------------
+# PUT /records/{id}
+# ---------------------------------------------------------------------------
+
+@router.put("/records/{record_id}")
+def update_record(record_id: str, body: UpdateMemoryRecord) -> dict[str, Any]:
+    learner_id = _learner_id()
+
+    # Check existence
+    existing = db.query_one(
+        "SELECT id FROM memory_records WHERE id = %s AND learner_id = %s",
+        (record_id, learner_id),
+    )
+    if existing is None:
+        raise HTTPException(status_code=404, detail="Record not found")
+
+    set_clauses: list[str] = []
+    params: list[Any] = []
+
+    update_data = body.model_dump(exclude_none=True)
+    for field, value in update_data.items():
+        if field == "subject":
+            set_clauses.append("subject = %s::jsonb")
+            params.append(json.dumps(value if isinstance(value, dict) else value.model_dump()))
+        elif field == "tags":
+            set_clauses.append("tags = %s")
+            params.append(list(value))
+        else:
+            set_clauses.append(f"{field} = %s")
+            params.append(value)
+
+    if not set_clauses:
+        raise HTTPException(status_code=400, detail="No fields to update")
+
+    set_clauses.append("updated_at = now()")
+    params.extend([record_id, learner_id])
+
+    row = db.query_one(
+        f"""
+        UPDATE memory_records
+        SET {', '.join(set_clauses)}
+        WHERE id = %s AND learner_id = %s
+        RETURNING id, learner_id, signal_type, subject, content, evidence,
+                  confidence, durability, source, status, tags,
+                  created_at, updated_at, decayed_at, last_reviewed_at
+        """,
+        tuple(params),
+    )
+    if row is None:
+        raise HTTPException(status_code=500, detail="Update failed")
+    return {"record": _row_to_dict(row)}
+
+
+# ---------------------------------------------------------------------------
+# DELETE /records  — permanently delete ALL records for this learner
+# ---------------------------------------------------------------------------
+
+@router.delete("/records")
+def clear_all_records() -> dict[str, Any]:
+    learner_id = _learner_id()
+    db.execute(
+        "DELETE FROM memory_records WHERE learner_id = %s",
+        (learner_id,),
+    )
+    return {"ok": True, "message": "All memory records permanently deleted"}
+
+
+# ---------------------------------------------------------------------------
+# DELETE /records/{id}  — permanent hard delete
+# ---------------------------------------------------------------------------
+
+@router.delete("/records/{record_id}")
+def delete_record(record_id: str) -> dict[str, Any]:
+    learner_id = _learner_id()
+    existing = db.query_one(
+        "SELECT id FROM memory_records WHERE id = %s AND learner_id = %s",
+        (record_id, learner_id),
+    )
+    if existing is None:
+        raise HTTPException(status_code=404, detail="Record not found")
+
+    db.execute(
+        "DELETE FROM memory_records WHERE id = %s AND learner_id = %s",
+        (record_id, learner_id),
+    )
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# GET /search?q=...
+# ---------------------------------------------------------------------------
+
+@router.get("/search")
+def search_records(
+    q: str = Query(..., description="Search query"),
+    limit: int = Query(default=10, ge=1, le=100),
+) -> dict[str, Any]:
+    from backend.services.search import hybrid_search
+
+    learner_id = _learner_id()
     try:
-        record = ctx.memory_service.verify_record(record_id=record_id)
-        ctx.send_json(200, {"record": record, "status": "verified"})
+        results = hybrid_search(learner_id=learner_id, query=q, limit=limit)
     except Exception as exc:
-        ctx.send_json(400, {"error": str(exc)})
-
-
-def handle_search(ctx: RequestContext) -> None:
-    query  = ctx.qget("q", "").strip()
-    domain = ctx.qget("domain") or None
-    if not query:
-        ctx.send_json(400, {"error": "q query parameter is required"})
-        return
-    try:
-        limit = int(ctx.qget("limit", "20"))
-    except ValueError:
-        limit = 20
-    records = ctx.memory_service.search(query=query, domain=domain, limit=limit)
-    ctx.send_json(200, {"count": len(records), "records": records})
-
-
-def handle_gaps(ctx: RequestContext) -> None:
-    course_id = ctx.qget("course_id") or None
-    resolved_str = ctx.qget("resolved", "false").lower()
-    resolved = resolved_str in ("true", "1", "yes")
-    records = ctx.memory_service.get_knowledge_gaps(course_id=course_id, resolved=resolved)
-    ctx.send_json(200, {"count": len(records), "records": records})
-
-
-def handle_deadlines(ctx: RequestContext) -> None:
-    try:
-        days = int(ctx.qget("days", "14"))
-    except ValueError:
-        days = 14
-    records = ctx.memory_service.get_upcoming_deadlines(days=days)
-    ctx.send_json(200, {"count": len(records), "records": records})
+        logger.error("hybrid_search failed: %s", exc)
+        raise HTTPException(status_code=500, detail=f"Search failed: {exc}")
+    return {"results": results, "total": len(results)}

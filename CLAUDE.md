@@ -1,69 +1,87 @@
-# CLAUDE.md
+# Learner Link — Claude Code Guide
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+## Project overview
+Learner Link is a **portable learner memory** platform. A FastAPI backend stores a student's learning signals in PostgreSQL (with pgvector), exposes them via an MCP server, and serves a vanilla JS single-page app for chat and memory management.
 
 ## Running the app
-
 ```bash
-# Install (editable)
-pip install -e .
-
-# Start the server (default port 8090)
+# Start the web server (port 8090)
 python -m backend --port 8090
 
-# Custom host/port
-python -m backend --host 0.0.0.0 --port 8080
+# Start the MCP server for Claude Desktop (port 8091)
+python -m backend.mcp_server
+
+# Both together
+python -m backend --port 8090 & python -m backend.mcp_server
 ```
 
-The server serves both the REST API and the frontend static files from a single process. Open `http://127.0.0.1:8090` after starting.
+Requires `.env` in the project root — see `.env.example` for required vars.
 
-## Environment
-
-Copy `.env.example` to `.env` before first run. Key variables:
-
-| Variable                  | Default                                | Purpose                                   |
-| ------------------------- | -------------------------------------- | ----------------------------------------- |
-| `LEARNER_ID`              | `asu_demo_user_001`                    | Identifies the learner's memory namespace |
-| `PMW_OWNER_USER_ID`       | `demo.learner`                         | Owner ID stored in grant records          |
-| `PMW_POSTGRES_DSN`        | `postgresql://localhost:5432/postgres` | PostgreSQL connection string              |
-| `DEMO_AUTH_GRANT_DB_PATH` | `./demo_integration_grants.json`       | Persisted connected-app grants            |
-
-## Architecture
+## Key architecture
 
 ```
-backend/    ← Python package, started with: python -m backend
-frontend/   ← Static HTML/CSS/JS, served by backend/server.py
+frontend (vanilla JS SPA)
+    ↓ HTTP
+backend (FastAPI, port 8090)
+    ├── routes/chat.py       — chat endpoint, context fetch, extraction trigger
+    ├── routes/memory.py     — CRUD + search for memory_records
+    ├── routes/wallet.py     — connected app grants
+    ├── routes/canvas.py     — Canvas LMS sync trigger
+    ├── agents/
+    │   ├── extraction_agent.py   — LLM extracts signals from chat/canvas
+    │   └── curator_agent.py      — decides insert/merge/supersede/discard
+    ├── services/
+    │   ├── search.py         — hybrid RRF search (vector + full-text)
+    │   ├── embeddings.py     — text → pgvector embeddings via CreateAI
+    │   └── canvas_sync.py    — Canvas LMS sync (pages, files, quizzes, discussions)
+    └── mcp_server.py         — FastMCP HTTP server + raw MCP stdio for Claude Desktop
 ```
 
-### Request flow
+## Memory model
+Signals stored in `memory_records`:
 
-```
-Browser → backend/server.py (SimpleHTTPRequestHandler)
-              ├── /api/wallet/*  → backend/wallet.py (PMWWalletService)
-              │       ├── storage: backend/postgres_store.py (PMWPostgresStore)
-              │       ├── authz:   backend/cedar_auth.py (CedarAuthorizer)
-              │       └── grants:  backend/grant_store.py (IntegrationGrantStore)
-              └── /*             → frontend/ static files
-```
+| Field | Values |
+|---|---|
+| `signal_type` | `gap`, `mastery`, `preference`, `fact`, `goal` |
+| `subject` | `{topic, course_ref, domain}` JSONB |
+| `confidence` | 0.0–1.0 |
+| `durability` | `persistent`, `long`, `medium` |
+| `source` | `chat_session`, `canvas_sync`, `manual`, etc. |
+| `status` | `active` (others exist but chat only shows active) |
 
-### Storage backend
+Chat extraction only saves signals with **confidence ≥ 0.6**, max **4 per exchange**. Low-value exchanges (greetings, generic questions) produce zero signals.
 
-`PMWWalletService` uses `PMWPostgresStore` exclusively — there is no filesystem fallback. `backend/runtime.py` wires everything together from env vars, runs `ensure_schema()` on startup, and seeds the six default buckets for a new learner.
+## Chat flow
+1. User sends message → `POST /api/chat`
+2. `_fetch_context()` calls MCP tool functions directly against DB (`search_all_memory`, optionally `get_weak_areas`, `get_upcoming_deadlines`)
+3. Context bundled into system prompt → single call to CreateAI API
+4. Response returned to frontend
+5. Background thread: `ExtractionAgent.process_queue()` extracts signals → `MemoryCuratorAgent` curates → `memory_records`
 
-### Authorization
+## LLM provider
+CreateAI (ASU's LLM gateway, `api-main.aiml.asu.edu/query`).
+- Default model: `openai`/`gpt4o`, falls back to `aws`/`claude3_5_sonnet`, then `openai`/`gpt4o_mini`
+- Token from `CREATEAI_TOKEN` env var
 
-Every bucket operation goes through `CedarAuthorizer.is_allowed(principal, action, bucket)`. The principal is always `"learner"` for UI interactions. Default policies permit learners full CRUD on all buckets. Connected apps carry their own Cedar permission map (per-bucket, per-action toggles) stored in `demo_integration_grants.json`.
+## MCP tools exposed
+- `search_all_memory(query, limit)` — hybrid search over memory + canvas
+- `get_learner_signals(signal_type, topic, limit)` — fetch active signals
+- `get_weak_areas(limit)` — gap signals + low-scoring assessments
+- `get_upcoming_deadlines(days)` — canvas assignments due soon
+- `store_observation(content, signal_type, topic, confidence)` — write to memory
+- `search_canvas(query, limit)` — canvas content only
+- `get_course_outline(course_id)` — module structure
+- `search_assessment_history(query, limit)` — quiz/exam results
 
-### Connected apps
+## Claude Desktop integration
+Config already written to `~/Library/Application Support/Claude/claude_desktop_config.json`.
+MCP server entry: `.venv/bin/python3 -m backend.mcp_server --stdio`
+All env vars passed inline — no shell script needed.
 
-Apps are stored as `IntegrationGrantRecord` objects in `IntegrationGrantStore` (a JSON file). Each record holds `app_access_profile` (read/write per bucket) and `cedar_permissions` (four actions per bucket). The wallet's `_connected_app_view()` merges these into the shape the frontend expects.
-
-### Frontend SPA
-
-`frontend/app.js` is a vanilla JS SPA with three views managed by `switchView(view, payload)`:
-
-- `"all"` — paginated memory log across all buckets
-- `"bucket"` — memory log filtered to one bucket
-- `"app"` — connected app detail with memories + Cedar permission toggles
-
-State is held in a plain `state` object. All API calls go through the `api(path, opts)` helper which throws on non-2xx responses.
+## Important conventions
+- **Hard deletes only** — `DELETE /api/memory/records/{id}` and `DELETE /api/memory/records` are permanent, no soft delete
+- **No memory mention in UI** — users see "How can I help?" not "memory" or "signals"
+- **Signal filter chips**: gap · mastery · preference · fact · goal (always shown even if empty)
+- **Tool chips hidden** — response meta only shows signal type chips when memory was actually used
+- **Dark theme** — sidebar `#171717`, main `#212121`, cards `#2c2c2c`, input `#2f2f2f`
+- Dashboard and Courses views are "Coming soon" placeholders
