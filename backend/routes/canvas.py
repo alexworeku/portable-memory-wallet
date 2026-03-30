@@ -73,7 +73,7 @@ def list_courses() -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 @router.post("/integrations/canvas/sync")
-@router.post("/agents/canvas-sync")
+@router.post("/canvas-sync")
 def sync_canvas(body: SyncRequest | None = None) -> dict[str, Any]:
     adapter = _get_adapter()
     if adapter is None:

@@ -88,7 +88,8 @@ const _SOURCE_LABELS = {
   'quiz_result':        'Quiz',
   'instructor_feedback':'Instructor',
   'interaction_agent':  'Ask Anything',
-  'external_agent':     'External',
+  'external_agent':     'Claude',
+  'claude_desktop':     'Claude',
   'manual':             'Manual',
 };
 

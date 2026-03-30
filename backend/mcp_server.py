@@ -19,7 +19,19 @@ from backend.runtime import get_runtime
 from backend.services import search as search_svc
 
 
+_runtime_initialized = False
+
+
+def _ensure_runtime() -> None:
+    global _runtime_initialized
+    if not _runtime_initialized:
+        from backend.runtime import build_runtime_from_env
+        build_runtime_from_env()
+        _runtime_initialized = True
+
+
 def _learner_id() -> str:
+    _ensure_runtime()
     return get_runtime().learner_id
 
 
@@ -107,7 +119,12 @@ def get_weak_areas(limit: int = 10) -> list[dict[str, Any]]:
 
 
 def search_all_memory(query: str, limit: int = 10) -> list[dict[str, Any]]:
-    """Combined search across Canvas chunks and memory records."""
+    """
+    Search the user's personal memory for anything related to the query.
+    Memory contains facts the user has shared: their academic program, degree,
+    goals, knowledge gaps, preferences, career interests, and personal background.
+    Use this whenever the user asks anything about themselves or their situation.
+    """
     return search_svc.hybrid_search(_learner_id(), query, limit=limit)
 
 
@@ -117,7 +134,16 @@ def get_learner_signals(
     domain: str | None = None,
     limit: int = 20,
 ) -> list[dict[str, Any]]:
-    """Fetch active memory signals filtered by type, topic, or domain."""
+    """
+    Retrieve all stored memory signals about the user.
+    This is the primary source of truth for who the user is:
+    their program of study, learning goals, knowledge gaps, preferences,
+    and personal facts they have shared in past conversations.
+    Call this (with no filters) to get a full picture of the user before answering
+    personal questions like 'what am I studying?' or 'what are my goals?'.
+    signal_type options: mastery | gap | preference | fact | goal
+    domain options: academic | career | profile | goals
+    """
     conditions = ["learner_id = %s", "status = 'active'"]
     params: list[Any] = [_learner_id()]
 
@@ -149,34 +175,36 @@ def store_observation(
     topic: str = "general",
     domain: str = "academic",
     evidence: str | None = None,
-    confidence: float = 0.6,
+    confidence: float = 0.7,
     source: str = "external_agent",
 ) -> dict[str, Any]:
     """
-    Write external context into the system.
-    Routes through signal queue and Extraction Agent — never directly to memory.
+    Write a memory signal directly into memory_records via the curator.
+    Applies the same supersede/merge/append/discard logic as chat extraction.
     """
-    import json
+    from backend.pipeline.curator import MemoryCurator
 
-    db.execute(
-        """
-        INSERT INTO signal_queue (learner_id, source_event, source_content, source_metadata)
-        VALUES (%s, 'mcp_write', %s, %s)
-        """,
-        (
-            _learner_id(),
-            content,
-            json.dumps({
-                "signal_type": signal_type,
-                "topic": topic,
-                "domain": domain,
-                "evidence": evidence,
-                "confidence": confidence,
-                "source": source,
-            }),
-        ),
-    )
-    return {"queued": True, "message": "Observation queued for processing"}
+    _VALID_SIGNAL_TYPES = {"mastery", "gap", "preference", "fact", "goal", "observation"}
+    _VALID_DOMAINS = {"academic", "career", "profile", "goals"}
+
+    signal = {
+        "signal_type": signal_type if signal_type in _VALID_SIGNAL_TYPES else "observation",
+        "subject": {
+            "topic": topic,
+            "domain": domain if domain in _VALID_DOMAINS else "academic",
+            "course_ref": None,
+        },
+        "content": content,
+        "evidence": evidence,
+        "confidence": max(0.0, min(1.0, float(confidence))),
+        "durability": "persistent",
+        "source": source,
+    }
+
+    curator = MemoryCurator(_learner_id())
+    counts = curator.curate([signal])
+    action = next(k for k, v in counts.items() if v > 0) if any(counts.values()) else "discarded"
+    return {"saved": True, "action": action}
 
 
 # ---------------------------------------------------------------------------
@@ -187,15 +215,20 @@ def build_mcp_app():
     if not HAS_FASTMCP:
         raise RuntimeError("fastmcp is not installed — run: pip install fastmcp")
 
-    mcp = FastMCP("Learner Link")
+    mcp = FastMCP(
+        "PMW",
+        instructions=(
+            "This server provides access to the user's personal memory — facts, goals, "
+            "preferences, and background they have shared over time. "
+            "ALWAYS call get_learner_signals (no filters) or search_all_memory before answering "
+            "any question about the user's identity, program, goals, or background. "
+            "Never say you lack information about the user without first checking memory."
+        ),
+    )
 
-    mcp.tool()(search_canvas)
-    mcp.tool()(get_course_outline)
-    mcp.tool()(get_upcoming_deadlines)
-    mcp.tool()(search_assessment_history)
-    mcp.tool()(get_weak_areas)
     mcp.tool()(search_all_memory)
     mcp.tool()(get_learner_signals)
+    mcp.tool()(get_weak_areas)
     mcp.tool()(store_observation)
 
     return mcp
@@ -204,107 +237,29 @@ def build_mcp_app():
 def main() -> None:
     import sys
     from backend import utils
-    from backend.runtime import build_runtime_from_env
 
     utils.load_dotenv()
-    build_runtime_from_env()
 
     # Claude Desktop / stdio mode: python -m backend.mcp_server --stdio
+    # NOTE: do NOT call build_runtime_from_env() here — DB init is deferred to
+    # first tool call so the process survives startup even if DB is slow.
     if "--stdio" in sys.argv:
         _run_stdio()
     else:
+        from backend.runtime import build_runtime_from_env
+        build_runtime_from_env()
         mcp = build_mcp_app()
         port = int(os.getenv("MCP_PORT", "8091"))
         mcp.run(transport="streamable-http", host="127.0.0.1", port=port)
 
 
 def _run_stdio() -> None:
-    """
-    Run as a stdio MCP server using the raw mcp package.
-    More compatible with Claude Desktop than FastMCP's stdio transport.
-    """
-    import asyncio
-    import json
-    from mcp.server import Server
-    from mcp.server.stdio import stdio_server
-    from mcp import types as mcp_types
+    """Run as a stdio MCP server using FastMCP's built-in stdio transport."""
+    # Do NOT init the DB here — it takes 3-4s and Claude Desktop times out
+    # waiting for the MCP handshake. DB init happens on first tool call instead.
+    mcp = build_mcp_app()
+    mcp.run(transport="stdio")
 
-    server = Server("learner-link")
 
-    @server.list_tools()
-    async def list_tools() -> list[mcp_types.Tool]:
-        return [
-            mcp_types.Tool(
-                name="search_all_memory",
-                description="Search across learner memory signals and course content.",
-                inputSchema={
-                    "type": "object",
-                    "properties": {
-                        "query": {"type": "string", "description": "Search query"},
-                        "limit": {"type": "integer", "default": 10},
-                    },
-                    "required": ["query"],
-                },
-            ),
-            mcp_types.Tool(
-                name="get_learner_signals",
-                description="Fetch active memory signals, optionally filtered by type or topic.",
-                inputSchema={
-                    "type": "object",
-                    "properties": {
-                        "signal_type": {"type": "string", "description": "mastery|gap|preference|fact|goal"},
-                        "topic": {"type": "string"},
-                        "limit": {"type": "integer", "default": 20},
-                    },
-                },
-            ),
-            mcp_types.Tool(
-                name="get_weak_areas",
-                description="Return topics with low scores or open knowledge gap signals.",
-                inputSchema={
-                    "type": "object",
-                    "properties": {
-                        "limit": {"type": "integer", "default": 10},
-                    },
-                },
-            ),
-            mcp_types.Tool(
-                name="store_observation",
-                description="Save a new observation about the learner to memory.",
-                inputSchema={
-                    "type": "object",
-                    "properties": {
-                        "content": {"type": "string", "description": "What to remember"},
-                        "signal_type": {"type": "string", "default": "observation"},
-                        "topic": {"type": "string", "default": "general"},
-                        "confidence": {"type": "number", "default": 0.7},
-                    },
-                    "required": ["content"],
-                },
-            ),
-        ]
-
-    @server.call_tool()
-    async def call_tool(name: str, arguments: dict) -> list[mcp_types.TextContent]:
-        import json as _json
-        try:
-            if name == "search_all_memory":
-                result = search_all_memory(**arguments)
-            elif name == "get_learner_signals":
-                result = get_learner_signals(**arguments)
-            elif name == "get_weak_areas":
-                result = get_weak_areas(**arguments)
-            elif name == "store_observation":
-                result = store_observation(**arguments)
-            else:
-                result = {"error": f"Unknown tool: {name}"}
-        except Exception as exc:
-            result = {"error": str(exc)}
-
-        return [mcp_types.TextContent(type="text", text=_json.dumps(result, default=str))]
-
-    async def run():
-        async with stdio_server() as (read_stream, write_stream):
-            await server.run(read_stream, write_stream, server.create_initialization_options())
-
-    asyncio.run(run())
+if __name__ == "__main__":
+    main()

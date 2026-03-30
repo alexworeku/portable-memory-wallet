@@ -31,8 +31,8 @@ This memory is stored in a portable format and exposed via the **Model Context P
 │                    │                    │            │
 │             MCP tool fns         background thread   │
 │                    │                    │            │
-│              PostgreSQL ◄─── ExtractionAgent         │
-│              + pgvector ◄─── MemoryCuratorAgent      │
+│              PostgreSQL ◄─── SignalExtractor          │
+│              + pgvector ◄─── MemoryCurator           │
 └──────────────────────┬──────────────────────────────┘
                        │ MCP (stdio / HTTP)
 ┌──────────────────────▼──────────────────────────────┐
@@ -66,7 +66,7 @@ When a user sends a message:
 1. **Context fetch** — hybrid search (vector + full-text via RRF) pulls relevant memory signals and course content from the DB
 2. **System prompt** — context is bundled into the LLM system prompt; the AI responds with awareness of what it already knows about the user
 3. **LLM call** — sent to CreateAI API (ASU's gateway), defaulting to GPT-4o with automatic fallback
-4. **Background extraction** — after response, `ExtractionAgent` uses an LLM to extract any new signals from the exchange, then `MemoryCuratorAgent` decides whether to insert, merge, supersede, or discard each one
+4. **Background extraction** — after response, `SignalExtractor` uses an LLM to extract any new signals from the exchange, then `MemoryCurator` decides whether to insert, merge, supersede, or discard each one
 
 **Extraction is selective.** Only saves signals with confidence ≥ 0.6, max 4 per exchange. Greetings, generic questions, and AI responses are ignored.
 
@@ -139,9 +139,9 @@ backend/
 │   ├── memory.py        # Memory CRUD + search
 │   ├── canvas.py        # Canvas sync trigger
 │   └── wallet.py        # Connected app grants
-├── agents/
-│   ├── extraction_agent.py   # LLM signal extraction from chat/canvas
-│   └── curator_agent.py      # Insert / merge / supersede / discard logic
+├── pipeline/
+│   ├── extractor.py   # LLM signal extraction from chat/canvas
+│   └── curator.py     # Insert / merge / supersede / discard logic
 ├── services/
 │   ├── search.py         # Hybrid RRF search
 │   ├── embeddings.py     # pgvector embeddings via CreateAI
@@ -164,7 +164,7 @@ frontend/
 
 - **No framework on the frontend** — vanilla JS keeps the demo self-contained and fast
 - **pgvector for semantic search** — combined with full-text search via Reciprocal Rank Fusion
-- **Agents don't write directly** — extraction goes through `signal_queue` → curator, never straight to `memory_records`
+- **Pipeline steps don't write directly** — extraction goes through `signal_queue` → curator, never straight to `memory_records`
 - **Hard deletes** — no soft-delete in the UI; the user controls their own memory completely
 - **Memory is invisible to the user** — the UI says "How can I help?", not "Your memory has N signals"
 - **Portable by design** — same memory store works from the web app, Claude Desktop, Claude Code, or any MCP client

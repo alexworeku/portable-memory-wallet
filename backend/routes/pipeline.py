@@ -1,6 +1,6 @@
 """
-FastAPI router for agent endpoints.
-Prefix: /api/agents
+FastAPI router for pipeline endpoints.
+Prefix: /api/pipeline
 """
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from backend.runtime import get_runtime
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/agents", tags=["agents"])
+router = APIRouter(prefix="/api/pipeline", tags=["pipeline"])
 
 
 # ---------------------------------------------------------------------------
@@ -88,9 +88,9 @@ def study_recommendations() -> dict[str, Any]:
     learner_id = rt.learner_id
 
     try:
-        from backend.agents.query_agent import QueryAgent
-        agent = QueryAgent(learner_id=learner_id)
-        result = agent.recommend_study_topics()
+        from backend.pipeline.query import MemoryQuery
+        query = MemoryQuery(learner_id=learner_id)
+        result = query.recommend_study_topics()
         # result has keys: answer, sources, used_memory, intent
         # Parse answer as a JSON list of recommendations if possible
         answer_text = result.get("answer", "")
@@ -113,7 +113,7 @@ def study_recommendations() -> dict[str, Any]:
             "used_memory": result.get("used_memory", False),
         }
     except Exception as exc:
-        logger.warning("QueryAgent failed, falling back to direct LLM: %s", exc)
+        logger.warning("MemoryQuery failed, falling back to direct LLM: %s", exc)
 
     # Fallback: direct LLM call with memory context from DB
     try:
@@ -235,9 +235,9 @@ def process_queue() -> dict[str, Any]:
     learner_id = rt.learner_id
 
     try:
-        from backend.agents.extraction_agent import ExtractionAgent
-        agent = ExtractionAgent(learner_id=learner_id)
-        processed = agent.process_queue()
+        from backend.pipeline.extractor import SignalExtractor
+        extractor = SignalExtractor(learner_id=learner_id)
+        processed = extractor.process_queue()
         return {"processed": processed}
     except Exception as exc:
         logger.error("process_queue failed: %s", exc)
@@ -254,14 +254,14 @@ def run_audit() -> dict[str, Any]:
     learner_id = rt.learner_id
 
     try:
-        from backend.agents.audit_agent import AuditAgent
-        agent = AuditAgent(learner_id=learner_id)
-        summary = agent.run_audit()
+        from backend.pipeline.auditor import MemoryAuditor
+        auditor = MemoryAuditor(learner_id=learner_id)
+        summary = auditor.run_audit()
         return summary
     except Exception as exc:
         logger.error("run_audit failed: %s", exc)
         # Fallback: basic audit from DB
-        logger.warning("AuditAgent failed, running basic audit: %s", exc)
+        logger.warning("MemoryAuditor failed, running basic audit: %s", exc)
         return _basic_audit(learner_id)
 
 

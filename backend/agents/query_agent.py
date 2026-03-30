@@ -1,5 +1,5 @@
 """
-QueryAgent — answers questions about the learner using hybrid search
+MemoryQuery — answers questions about the learner using hybrid search
 (vector + full-text) combined with LLM synthesis.
 """
 from __future__ import annotations
@@ -7,7 +7,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from backend.agents.base import AgentBase
+from backend.pipeline.base import LLMBase
 from backend.services.search import hybrid_search
 
 logger = logging.getLogger(__name__)
@@ -37,7 +37,7 @@ multiple items.
 """
 
 
-class QueryAgent(AgentBase):
+class MemoryQuery(LLMBase):
     """
     Answers questions about the learner using hybrid search + LLM synthesis.
     """
@@ -115,7 +115,7 @@ class QueryAgent(AgentBase):
                 limit=10,
             )
         except Exception as exc:
-            logger.error("QueryAgent._run_search failed: %s", exc)
+            logger.error("MemoryQuery._run_search failed: %s", exc)
             return []
 
     def _assemble_context(

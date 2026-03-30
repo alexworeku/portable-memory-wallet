@@ -33,12 +33,12 @@ app.add_middleware(
 )
 
 # Register API routers
-from backend.routes import memory, canvas, chat, agents, wallet  # noqa: E402
+from backend.routes import memory, canvas, chat, pipeline, wallet  # noqa: E402
 
 app.include_router(memory.router)
 app.include_router(canvas.router)
 app.include_router(chat.router)
-app.include_router(agents.router)
+app.include_router(pipeline.router)
 app.include_router(wallet.router)
 
 

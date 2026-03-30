@@ -80,17 +80,17 @@ def _fetch_context(query: str) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 _BASE_SYSTEM = (
-    "You are a personalized AI learning assistant with access to the student's learning memory. "
-    "When you use memory context, reference it naturally — e.g. 'Your memory shows...', 'I can see you previously struggled with...', 'Based on your profile...'. "
-    "When the student reveals something meaningful (a goal, struggle, preference, or background fact), acknowledge it naturally — e.g. 'I'll remember that.' or 'That's helpful to know.' "
-    "Be warm, specific, and grounded in what you know about this learner. "
-    "If you have no relevant memory context, say so honestly and answer from general knowledge."
+    "You are a personalized AI assistant with access to the user's memory — facts, goals, preferences, and knowledge signals they have shared over time. "
+    "When memory context is provided, use it naturally: reference what you know about the person without over-explaining where the information came from. "
+    "When the user shares something meaningful (a goal, struggle, preference, or personal fact), acknowledge it naturally — e.g. 'I'll keep that in mind.' "
+    "Be concise, warm, and grounded in what you know about this person. "
+    "If memory has no relevant information, answer from general knowledge — do NOT mention Canvas, learning tools, or enrollment systems."
 )
 
 
 def _build_system_prompt(context: dict[str, Any]) -> str:
     if not context:
-        return _BASE_SYSTEM + "\n\nNo learner context is available right now."
+        return _BASE_SYSTEM
 
     sections: list[str] = []
 
@@ -104,7 +104,7 @@ def _build_system_prompt(context: dict[str, Any]) -> str:
             sig_type = r.get("signal_type") or ""
             label = f"[{source}" + (f"/{sig_type}" if sig_type else "") + (f" — {title}" if title else "") + "]"
             lines.append(f"{label}\n{text}")
-        sections.append("RELEVANT COURSE CONTENT & MEMORY:\n" + "\n\n".join(lines))
+        sections.append("MEMORY CONTEXT:\n" + "\n\n".join(lines))
 
     weak = context.get("weak_areas")
     if weak:
@@ -127,7 +127,7 @@ def _build_system_prompt(context: dict[str, Any]) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Background extraction — queue + immediately process via agents
+# Background extraction — queue + immediately process via pipeline
 # ---------------------------------------------------------------------------
 
 def _extract_and_curate(learner_id: str, user_message: str,
@@ -146,9 +146,9 @@ def _extract_and_curate(learner_id: str, user_message: str,
             ),
         )
         # Immediately process the queue so memory updates are visible quickly
-        from backend.agents.extraction_agent import ExtractionAgent
-        agent = ExtractionAgent(learner_id)
-        agent.process_queue()
+        from backend.pipeline.extractor import SignalExtractor
+        extractor = SignalExtractor(learner_id)
+        extractor.process_queue()
     except Exception as exc:
         logger.warning("Extraction/curation failed for chat exchange: %s", exc)
 

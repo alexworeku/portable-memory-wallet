@@ -52,12 +52,20 @@ def build_runtime_from_env() -> AppRuntime:
 
 
 def _seed_default_grant() -> None:
-    """Ensure the AI assistant grant exists."""
+    """Ensure default connected app grants exist."""
     from backend.grant_store import upsert_grant
+    user_id = get_runtime().owner_user_id
     upsert_grant(
-        user_id=get_runtime().owner_user_id,
+        user_id=user_id,
         client_id="ask_anything",
         app_name="Ask Anything",
         scopes=["mcp:memory:read", "mcp:memory:write", "mcp:resources:read", "mcp:performance:read"],
+        enabled=True,
+    )
+    upsert_grant(
+        user_id=user_id,
+        client_id="claude_desktop",
+        app_name="Claude",
+        scopes=["mcp:memory:read", "mcp:memory:write"],
         enabled=True,
     )

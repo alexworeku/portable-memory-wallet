@@ -1,4 +1,4 @@
-"""Base class shared by all LLM-backed agents."""
+"""Base class shared by all LLM-backed pipeline processors."""
 from __future__ import annotations
 
 import json
@@ -11,7 +11,7 @@ from backend import createai_client
 logger = logging.getLogger(__name__)
 
 
-class AgentBase:
+class LLMBase:
     """
     Thin wrapper around the CreateAI LLM client that provides:
     - A single _llm() call point with text-string return
@@ -63,7 +63,7 @@ class AgentBase:
                 or ""
             ).strip()
         except Exception as exc:
-            logger.error("AgentBase._llm failed: %s", exc)
+            logger.error("LLMBase._llm failed: %s", exc)
             return ""
 
     # ── JSON extraction ──────────────────────────────────────────────────────

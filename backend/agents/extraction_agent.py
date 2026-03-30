@@ -1,5 +1,5 @@
 """
-ExtractionAgent — reads source content and produces signal objects, then
+SignalExtractor — reads source content and produces signal objects, then
 pushes them to the signal_queue table for downstream curation.
 """
 from __future__ import annotations
@@ -9,7 +9,7 @@ import logging
 from typing import Any
 
 from backend import db
-from backend.agents.base import AgentBase
+from backend.pipeline.base import LLMBase
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +68,7 @@ _MIN_CHAT_CONFIDENCE = 0.6
 _MAX_CHAT_SIGNALS = 4
 
 
-class ExtractionAgent(AgentBase):
+class SignalExtractor(LLMBase):
     """
     Triggered by new source events. Reads source content and produces signal
     objects. Does NOT write to memory_records directly — pushes to signal_queue.
@@ -97,13 +97,13 @@ class ExtractionAgent(AgentBase):
 
         raw_text = self._llm(prompt, system=_EXTRACTION_SYSTEM)
         if not raw_text:
-            logger.warning("ExtractionAgent._llm returned empty for event=%s", source_event)
+            logger.warning("SignalExtractor._llm returned empty for event=%s", source_event)
             return []
 
         parsed = self._extract_json(raw_text)
         if not isinstance(parsed, list):
             logger.warning(
-                "ExtractionAgent: LLM did not return a JSON array for event=%s, got: %.200s",
+                "SignalExtractor: LLM did not return a JSON array for event=%s, got: %.200s",
                 source_event,
                 raw_text,
             )
@@ -240,13 +240,13 @@ class ExtractionAgent(AgentBase):
     def process_queue(self) -> int:
         """
         Fetch up to 10 pending items from signal_queue, extract signals from
-        each, push results to memory_records via MemoryCuratorAgent, and mark
+        each, push results to memory_records via MemoryCurator, and mark
         each item done or failed.
 
         Returns the count of items successfully processed.
         """
         # Import here to avoid circular dependency
-        from backend.agents.curator_agent import MemoryCuratorAgent
+        from backend.pipeline.curator import MemoryCurator
 
         rows = db.query(
             """
@@ -259,7 +259,7 @@ class ExtractionAgent(AgentBase):
             (self.learner_id,),
         )
 
-        curator = MemoryCuratorAgent(self.learner_id)
+        curator = MemoryCurator(self.learner_id)
         processed = 0
 
         for row in rows:

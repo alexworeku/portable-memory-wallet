@@ -1,5 +1,5 @@
 """
-MemoryCuratorAgent — processes extracted signals and decides whether to
+MemoryCurator — processes extracted signals and decides whether to
 supersede, merge, append, or discard each one against existing memory records.
 """
 from __future__ import annotations
@@ -10,7 +10,7 @@ import uuid
 from typing import Any
 
 from backend import db
-from backend.agents.base import AgentBase
+from backend.pipeline.base import LLMBase
 from backend.services.embeddings import get_embedding
 
 logger = logging.getLogger(__name__)
@@ -27,8 +27,30 @@ _SOURCE_WEIGHTS: dict[str, float] = {
 }
 _DEFAULT_SOURCE_WEIGHT = 0.65
 
+# Signal types that directly contradict each other on the same topic
+_CONTRADICTIONS: dict[str, str] = {
+    "mastery": "gap",
+    "gap":     "mastery",
+}
 
-class MemoryCuratorAgent(AgentBase):
+
+def _topics_related(a: str, b: str) -> bool:
+    """
+    True if topics share enough meaningful words to be about the same concept.
+    Uses bidirectional word-overlap: checks both a⊆b and b⊆a directions.
+    """
+    stops = {"a","an","the","in","of","for","and","or","with","on","at","to",
+              "my","i","is","are","was","were","it","this","that","how","why"}
+    words_a = {w for w in a.lower().split() if w not in stops and len(w) > 2}
+    words_b = {w for w in b.lower().split() if w not in stops and len(w) > 2}
+    if not words_a or not words_b:
+        return False
+    overlap = len(words_a & words_b)
+    # At least half the smaller set must overlap
+    return overlap / min(len(words_a), len(words_b)) >= 0.5
+
+
+class MemoryCurator(LLMBase):
     """
     Processes signals and decides: supersede | merge | append | discard.
     Writes final decisions to memory_records.
@@ -46,6 +68,8 @@ class MemoryCuratorAgent(AgentBase):
           similar confidence) → merge (UPDATE content + weighted confidence)
         - Existing record is stronger (higher confidence, same signal_type)
           → discard
+        - Contradicting signal_type (mastery vs gap) on same topic → always
+          supersede the old one regardless of confidence
 
         Returns counts: {superseded, merged, appended, discarded}
         """
@@ -65,7 +89,7 @@ class MemoryCuratorAgent(AgentBase):
                 action = self._decide_and_apply(signal)
                 counts[action] += 1
             except Exception as exc:
-                logger.error("MemoryCuratorAgent.curate error for signal=%r: %s", signal, exc)
+                logger.error("MemoryCurator.curate error for signal=%r: %s", signal, exc)
 
         return counts
 
@@ -80,23 +104,67 @@ class MemoryCuratorAgent(AgentBase):
         new_confidence = float(signal.get("confidence", 0.5))
         new_source = str(signal.get("source", "manual"))
 
-        # Fetch existing active records for same learner + topic
-        existing = db.query(
-            """
-            SELECT id, signal_type, content, evidence, confidence, source, durability
-            FROM memory_records
-            WHERE learner_id = %s
-              AND status = 'active'
-              AND subject->>'topic' ILIKE %s
-            ORDER BY confidence DESC
-            LIMIT 5
-            """,
-            (self.learner_id, f"%{topic}%"),
-        )
+        # Broad fetch: records where existing topic contains new topic keywords,
+        # or new topic contains existing topic keywords (bidirectional)
+        keywords = [w for w in topic.split() if len(w) > 3]
+        if keywords:
+            like_clauses = " OR ".join(["subject->>'topic' ILIKE %s"] * len(keywords))
+            params = [self.learner_id] + [f"%{k}%" for k in keywords]
+            candidates = db.query(
+                f"""
+                SELECT id, signal_type, content, evidence, confidence, source, durability,
+                       subject->>'topic' AS topic
+                FROM memory_records
+                WHERE learner_id = %s
+                  AND status = 'active'
+                  AND ({like_clauses})
+                ORDER BY confidence DESC
+                LIMIT 10
+                """,
+                tuple(params),
+            )
+        else:
+            candidates = db.query(
+                """
+                SELECT id, signal_type, content, evidence, confidence, source, durability,
+                       subject->>'topic' AS topic
+                FROM memory_records
+                WHERE learner_id = %s
+                  AND status = 'active'
+                  AND subject->>'topic' ILIKE %s
+                ORDER BY confidence DESC
+                LIMIT 10
+                """,
+                (self.learner_id, f"%{topic}%"),
+            )
+
+        # Filter candidates to only those whose topic is semantically related
+        existing = [r for r in candidates if _topics_related(topic, str(r.get("topic") or ""))]
 
         if not existing:
             self._insert_signal(signal)
             return "appended"
+
+        # --- Contradiction check: new mastery supersedes existing gap (and vice versa) ---
+        contradicts_type = _CONTRADICTIONS.get(signal_type)
+        if contradicts_type:
+            contradicting = [r for r in existing if r["signal_type"] == contradicts_type]
+            for old in contradicting:
+                db.execute(
+                    "UPDATE memory_records SET status = 'superseded', updated_at = now() WHERE id = %s",
+                    (old["id"],),
+                )
+                logger.info(
+                    "Superseded contradicting %s with new %s on topic '%s'",
+                    contradicts_type, signal_type, topic,
+                )
+            # Remove superseded contradicting records from existing list
+            existing = [r for r in existing if r["signal_type"] != contradicts_type]
+
+        # If all existing were contradicting and now superseded, just insert
+        if not existing:
+            self._insert_signal(signal)
+            return "superseded"
 
         # Look for a record with the same signal_type first
         same_type = [r for r in existing if r["signal_type"] == signal_type]
@@ -106,6 +174,20 @@ class MemoryCuratorAgent(AgentBase):
         existing_source = str(best_match["source"])
 
         conf_delta = new_confidence - existing_confidence
+
+        # preference and fact signals always supersede on same topic —
+        # merging contradictory preferences/facts produces nonsense
+        if signal_type in ("preference", "fact") and best_match["signal_type"] == signal_type:
+            db.execute(
+                """
+                UPDATE memory_records
+                SET status = 'superseded', updated_at = now()
+                WHERE id = %s
+                """,
+                (best_match["id"],),
+            )
+            self._insert_signal(signal)
+            return "superseded"
 
         if conf_delta > 0.1:
             # New signal is meaningfully stronger — supersede

@@ -1,5 +1,5 @@
 """
-AuditAgent — nightly auditor that applies confidence decay, resolves gaps,
+MemoryAuditor — nightly processor that applies confidence decay, resolves gaps,
 and detects contradictions in memory_records.
 """
 from __future__ import annotations
@@ -8,7 +8,7 @@ import logging
 from typing import Any
 
 from backend import db
-from backend.agents.base import AgentBase
+from backend.pipeline.base import LLMBase
 
 logger = logging.getLogger(__name__)
 
@@ -23,9 +23,9 @@ _DECAY_RATES: dict[str, float] = {
 _MIN_CONFIDENCE = 0.1
 
 
-class AuditAgent(AgentBase):
+class MemoryAuditor(LLMBase):
     """
-    Nightly auditor — applies decay, resolves gaps, and flags contradictions.
+    Nightly processor — applies decay, resolves gaps, and flags contradictions.
     All operations are scoped to self.learner_id.
     """
 
@@ -48,7 +48,7 @@ class AuditAgent(AgentBase):
             "gaps_resolved": resolved_count,
             "contradictions_flagged": flagged_count,
         }
-        logger.info("AuditAgent run_audit: %s", summary)
+        logger.info("MemoryAuditor run_audit: %s", summary)
         return summary
 
     def _apply_decay(self) -> int:

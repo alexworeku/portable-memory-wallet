@@ -27,9 +27,9 @@ backend (FastAPI, port 8090)
     ├── routes/memory.py     — CRUD + search for memory_records
     ├── routes/wallet.py     — connected app grants
     ├── routes/canvas.py     — Canvas LMS sync trigger
-    ├── agents/
-    │   ├── extraction_agent.py   — LLM extracts signals from chat/canvas
-    │   └── curator_agent.py      — decides insert/merge/supersede/discard
+    ├── pipeline/
+    │   ├── extractor.py   — LLM extracts signals from chat/canvas
+    │   └── curator.py     — decides insert/merge/supersede/discard
     ├── services/
     │   ├── search.py         — hybrid RRF search (vector + full-text)
     │   ├── embeddings.py     — text → pgvector embeddings via CreateAI
@@ -56,7 +56,7 @@ Chat extraction only saves signals with **confidence ≥ 0.6**, max **4 per exch
 2. `_fetch_context()` calls MCP tool functions directly against DB (`search_all_memory`, optionally `get_weak_areas`, `get_upcoming_deadlines`)
 3. Context bundled into system prompt → single call to CreateAI API
 4. Response returned to frontend
-5. Background thread: `ExtractionAgent.process_queue()` extracts signals → `MemoryCuratorAgent` curates → `memory_records`
+5. Background thread: `SignalExtractor.process_queue()` extracts signals → `MemoryCurator` curates → `memory_records`
 
 ## LLM provider
 CreateAI (ASU's LLM gateway, `api-main.aiml.asu.edu/query`).
